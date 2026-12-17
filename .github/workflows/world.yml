@@ -12,6 +12,12 @@ permissions:
   contents: read
 jobs:
   tablet:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [network, display]
+    env:
+      CHECK_SUITE: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -59,8 +65,8 @@ jobs:
           sdkmanager --install "emulator" "platform-tools" "$image" > evidence/sdk.log
           printf 'no\n' | avdmanager create avd --force --name desk --package "$image"
           config="$ANDROID_AVD_HOME/desk.avd/config.ini"
-          sed -i -E '/^(hw.lcd.(width|height|density)|showDeviceFrame|skin.dynamic|skin.name|skin.path) *=/d' "$config"
-          printf '%s\n' hw.lcd.width=1000 hw.lcd.height=1500 hw.lcd.density=200 skin.dynamic=yes showDeviceFrame=no >> "$config"
+          sed -i -E '/^(hw.keyboard|hw.lcd.(width|height|density)|showDeviceFrame|skin.dynamic|skin.name|skin.path) *=/d' "$config"
+          printf '%s\n' hw.keyboard=yes hw.lcd.width=1000 hw.lcd.height=1500 hw.lcd.density=200 skin.dynamic=yes showDeviceFrame=no >> "$config"
           if [[ -n "${build_pid:-}" ]]; then wait "$build_pid"; fi
           adb start-server
           emulator -avd desk -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim \
@@ -180,91 +186,113 @@ jobs:
               assert not any("远程" in x or "Mac" in x or "Tailscale" in x for x in items), items
               return items
 
-          # Two full leftward swipes in blank space go desk -> digital -> world.
-          # Wait for the bitmaps to load before comparing the city labels.
-          shot("00-home")
-          choices=settings("00-backgrounds")
-          for name,label in (("ridges","叠峦"), ("sun","晨曦"), ("tide","潮汐")):
-              tap(choices,"外观")
-              choices=screen("art-"+name,label,"关闭设置")
-              x,y=choices[label]
-              adb("shell","input","tap",x,y-55)
-              picked=screen("selected-"+name,"已选中",label,"关闭设置",settle=1.5)
-              assert abs(picked["已选中"][0]-x)<120, picked
+          import os
+          if os.environ["CHECK_SUITE"]=="display":
+              # Two full leftward swipes in blank space go desk -> digital -> world.
+              # Wait for the bitmaps to load before comparing the city labels.
+              shot("00-home")
+              choices=settings("00-backgrounds")
+              for name,label in (("ridges","叠峦"), ("sun","晨曦"), ("tide","潮汐")):
+                  tap(choices,"外观")
+                  choices=screen("art-"+name,label,"关闭设置")
+                  x,y=choices[label]
+                  adb("shell","input","tap",x,y-55)
+                  picked=screen("selected-"+name,"已选中",label,"关闭设置",settle=1.5)
+                  assert abs(picked["已选中"][0]-x)<120, picked
+                  tap(choices,"关闭设置")
+                  time.sleep(2)
+                  shot("home-"+name)
+                  choices=settings("settings-"+name)
               tap(choices,"关闭设置")
               time.sleep(2)
-              shot("home-"+name)
-              choices=settings("settings-"+name)
-          tap(choices,"关闭设置")
-          time.sleep(2)
-          for _ in range(2):
-              adb("shell","input","swipe",670,115,110,115,580)
-              time.sleep(2)
-          initial=screen("01-world","武汉","佛罗伦萨",settle=4)
-          assert initial["武汉"][0] < initial["佛罗伦萨"][0]
-          panel=settings("02-settings")
-          tap(panel,"通用")
-          general=screen("03-general","左侧城市","右侧城市","显示天气","使用定位","选择城市")
-          tap(general,"左侧城市")
-          cities=screen("04-choose","北京")
-          tap(cities,"北京")
-          changed=screen("05-changed","北京","左侧城市","选择城市")
-          tap(changed,"选择城市")
-          weather=screen("06-weather","天气城市","上海")
-          tap(weather,"上海")
-          manual=screen("07-manual","天气城市 · 上海","媒体连接")
-          tap(manual,"媒体连接")
-          local=media("08-media")
-          tap(local,"同一网络")
-          lan=media("09-lan")
-          tap(lan,"关闭设置")
-          world=screen("10-beijing","北京","佛罗伦萨",settle=5)
-          assert world["北京"][0] < world["佛罗伦萨"][0],world
-          # Recreating the app must preserve both the two-city view and the
-          # user's chosen city, but must not establish a LAN session.
-          adb("shell","am","force-stop","desk.stoney.publicapp")
-          adb("shell","am","start","-W","-n","desk.stoney.publicapp/desk.stoney.MainActivity")
-          screen("11-restored","北京","佛罗伦萨",settle=6)
-          # Real tablet binary and Python server. The player is a loopback MCP fixture.
-          import sys
-          sys.path.insert(0,"desktop-lan")
-          from test_desk_lan import Integration, CODE
-          from desk_lan import Server,Player
-          import ipaddress
-          pair=Integration("test_control_and_queue")
-          pair.setUp()
-          try:
-              # 10.0.2.2 in this AVD points to loopback on its disposable runner.
-              service=pair.start(Server(ipaddress.IPv4Interface("127.0.0.1/32"),8766,
-                  pair.lan.player,CODE))
-              panel=settings("12-network")
-              tap(panel,"媒体连接")
-              local=media("13-source")
+              for _ in range(2):
+                  adb("shell","input","swipe",670,115,110,115,580)
+                  time.sleep(2)
+              initial=screen("01-world","武汉","佛罗伦萨",settle=4)
+              assert initial["武汉"][0] < initial["佛罗伦萨"][0]
+              panel=settings("02-settings")
+              tap(panel,"通用")
+              general=screen("03-general","左侧城市","右侧城市","显示天气","使用定位","选择城市")
+              tap(general,"左侧城市")
+              cities=screen("04-choose","北京")
+              tap(cities,"北京")
+              changed=screen("05-changed","北京","左侧城市","选择城市")
+              tap(changed,"选择城市")
+              weather=screen("06-weather","天气城市","上海")
+              tap(weather,"上海")
+              manual=screen("07-manual","天气城市 · 上海","媒体连接")
+              tap(manual,"媒体连接")
+              local=media("08-media")
               tap(local,"同一网络")
-              lan=screen("14-pair","连接","20 位配对码，可粘贴")
-              adb("shell","settings","put","secure","show_ime_with_hard_keyboard","0")
-              def enter(label,value):
-                  tap(lan,label)
-                  time.sleep(.5)
-                  adb("shell","input","text",value)
-                  time.sleep(.4)
-              enter("电脑地址，如 192.168.1.23:8766","10.0.2.2")
-              enter("20 位配对码，可粘贴",CODE.lower())
-              tap(lan,"连接")
-              playing=screen("15-song","隐私曲目 3","暂停","下一首",settle=3)
-              tap(playing,"暂停")
-              paused=screen("16-paused","隐私曲目 3","播放")
-              assert not pair.fixture.playing
-              tap(paused,"下一首")
-              advanced=screen("17-next","隐私曲目 4","播放")
-              assert pair.fixture.index==4
-              tap(advanced,"播放")
-              screen("18-resumed","隐私曲目 4","暂停")
-              assert pair.fixture.playing
-              assert any(op=="manage_queue" for op,args in pair.fixture.ops)
-              print("PASS: signed Android client, encrypted transport, queue, play/pause/next, loopback MCP")
-          finally:
-              pair.doCleanups()
+              lan=media("09-lan")
+              tap(lan,"关闭设置")
+              world=screen("10-beijing","北京","佛罗伦萨",settle=5)
+              assert world["北京"][0] < world["佛罗伦萨"][0],world
+              # Recreating the app must preserve both the two-city view and the
+              # user's chosen city, but must not establish a LAN session.
+              adb("shell","am","force-stop","desk.stoney.publicapp")
+              adb("shell","am","start","-W","-n","desk.stoney.publicapp/desk.stoney.MainActivity")
+              screen("11-restored","北京","佛罗伦萨",settle=6)
+          else:
+              # Real tablet binary and Python server. The player is a loopback MCP fixture.
+              import sys
+              sys.path.insert(0,"desktop-lan")
+              from test_desk_lan import Integration, CODE
+              from desk_lan import Server,Player
+              import ipaddress
+              pair=Integration("test_control_and_queue")
+              pair.setUp()
+              try:
+                  # 10.0.2.2 in this AVD points to loopback on its disposable runner.
+                  service=pair.start(Server(ipaddress.IPv4Interface("127.0.0.1/32"),8766,
+                      pair.lan.player,CODE))
+                  panel=settings("12-network")
+                  tap(panel,"媒体连接")
+                  local=media("13-source")
+                  tap(local,"同一网络")
+                  lan=screen("14-pair","连接","20 位配对码，可粘贴")
+                  adb("shell","settings","put","secure","show_ime_with_hard_keyboard","0")
+                  def hide_keyboard():
+                      time.sleep(.9)
+                      state=adb("shell","dumpsys","input_method").decode(errors="replace")
+                      if "mInputShown=true" in state or "mIsInputViewShown=true" in state:
+                          adb("shell","input","keyevent","KEYCODE_BACK")
+                          time.sleep(.9)
+
+                  def enter(label, value, index):
+                      fields=read_tree("fields-"+str(index))
+                      tap(fields,label)
+                      time.sleep(1.2)
+                      def focused():
+                          read_tree("focus-"+str(index))
+                          ui=ET.parse(out / ("focus-"+str(index)+".xml"))
+                          edits=[n for n in ui.iter("node") if n.get("class")=="android.widget.EditText"]
+                          return len(edits)==2 and edits[index].get("focused")=="true"
+                      if not focused() and index:
+                          adb("shell","input","keyevent","KEYCODE_TAB")
+                          time.sleep(.8)
+                      assert focused(),("input focus",index)
+                      adb("shell","input","text",value)
+                      hide_keyboard()
+
+                  enter("电脑地址，如 192.168.1.23:8766","10.0.2.2",0)
+                  enter("20 位配对码，可粘贴",CODE.lower(),1)
+                  ready=screen("14-ready","10.0.2.2","连接")
+                  tap(ready,"连接")
+                  playing=screen("15-song","隐私曲目 3","暂停","下一首",settle=3)
+                  tap(playing,"暂停")
+                  paused=screen("16-paused","隐私曲目 3","播放")
+                  assert not pair.fixture.playing
+                  tap(paused,"下一首")
+                  advanced=screen("17-next","隐私曲目 4","播放")
+                  assert pair.fixture.index==4
+                  tap(advanced,"播放")
+                  screen("18-resumed","隐私曲目 4","暂停")
+                  assert pair.fixture.playing
+                  assert any(op=="manage_queue" for op,args in pair.fixture.ops)
+                  print("PASS: signed Android client, encrypted transport, queue, play/pause/next, loopback MCP")
+              finally:
+                  pair.doCleanups()
           PY
           check_permissions
           adb logcat -d -b crash > evidence/crash.txt
@@ -273,7 +301,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && (github.event_name == 'push' || inputs.save_evidence)
         with:
-          name: public-world-smoke
+          name: public-${{ matrix.suite }}-smoke
           path: evidence/
           retention-days: 5
           if-no-files-found: ignore
