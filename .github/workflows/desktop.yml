@@ -1,0 +1,49 @@
+name: Desktop LAN
+on:
+  workflow_dispatch:
+  push:
+    paths: ['desktop-lan/**', '.github/workflows/desktop.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, tag: macOS-arm64 }
+          - { os: macos-15-intel, tag: macOS-x64 }
+          - { os: windows-latest, tag: Windows-x64 }
+          - { os: ubuntu-22.04, tag: Linux-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - shell: bash
+        working-directory: desktop-lan
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements.txt "pyinstaller>=6.13,<7"
+          python -m unittest -v
+          python -m PyInstaller --clean --onefile --console --name StoneyDesk-LAN desk_lan.py
+          ./dist/StoneyDesk-LAN --help
+          cp README.md dist/
+          cd dist
+          out=../StoneyDesk-LAN-${{ matrix.tag }}
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m zipfile -c "$out.zip" StoneyDesk-LAN.exe README.md
+          else
+            tar -czf "$out.tar.gz" StoneyDesk-LAN README.md
+          fi
+          cd ..
+          sha256sum StoneyDesk-LAN-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StoneyDesk-LAN-${{ matrix.tag }}
+          path: desktop-lan/StoneyDesk-LAN-*
+          if-no-files-found: error

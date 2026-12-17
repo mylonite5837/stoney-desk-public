@@ -1,0 +1,2 @@
+cryptography>=44.0.3,<52
+psutil>=6.1,<8

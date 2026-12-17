@@ -1,0 +1,16 @@
+# Keep private signing credentials and exported apps out of Git.
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*-Password.txt
+*.apk
+*.idsig
+*.app/
+*.zip
+.env
+local.properties
+.gradle/
+android/build/
+__pycache__/
