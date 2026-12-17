@@ -1,0 +1,94 @@
+name: Publish verified Stoney Desk 0.5.0 packages
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/releases/0.5.0.json'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.repository == 'mylonite5837/stoney-desk-public' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch exactly the two public builds and verify their source revisions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh run view 50029018032 --json headSha,conclusion -q '.headSha+" "+.conclusion')" = "6b80948d89060dae1a1c559de7a3893985cce161 success"
+          test "$(gh run view 50027399407 --json headSha,conclusion -q '.headSha+" "+.conclusion')" = "5756958a95129df2347d110c27efd171baef0563 success"
+          gh run download 50029018032 -n StoneyDesk-Android-unsigned -D android-out
+          gh run download 50027399407 -p 'StoneyDesk-LAN-*' -D companions
+      - name: Attach the offline signature and verify all five files
+        run: |
+          set -euo pipefail
+          mkdir dist
+          apk=StoneyDesk-0.5.0.apk
+          python3 .github/releases/attach.py .github/releases/0.5.0.json android-out/StoneyDesk-unsigned.apk "dist/$apk"
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          "$sdk/zipalign" -c 4 "dist/$apk"
+          "$sdk/aapt" dump badging "dist/$apk" | grep "^package: name='desk.stoney.publicapp' versionCode='8' versionName='0.5.0'"
+          "$sdk/apksigner" verify --verbose --print-certs "dist/$apk" | tee certificate.txt
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: 821c0c218e632ef47bce486f70cae0896f8182f85252f8f6c0ceccae7e764759' certificate.txt
+          cd dist
+          cat > SHA256SUMS <<'CHECKSUMS'
+          10441f7054e3397201cc8115754bb312bdad150732092beaf3fab5f9539d330b  StoneyDesk-0.5.0.apk
+          5e67ec00e4178fa5cb71a35ae13099baf58e9af8914f20d1840a63b49caa1475  StoneyDesk-LAN-Linux-x64.tar.gz
+          4f3add53b79272867a43ab05d51420f0295f80f1999c83d8b6f0f9fa71724b9f  StoneyDesk-LAN-macOS-arm64.tar.gz
+          83c03c3d4eb7936f79d2171e520577d6ea3872447d472e4686c6b29718e76120  StoneyDesk-LAN-macOS-x64.tar.gz
+          ddca852bb70fb708a9b2c2b229c50393503898e3acda905b05daeb1c63e383d4  StoneyDesk-LAN-Windows-x64.zip
+          CHECKSUMS
+          for suffix in Linux-x64 macOS-arm64 macOS-x64; do
+            name="StoneyDesk-LAN-$suffix"
+            cp "../companions/$name/$name.tar.gz" .
+          done
+          cp ../companions/StoneyDesk-LAN-Windows-x64/StoneyDesk-LAN-Windows-x64.zip .
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-distribution
+          path: dist/
+          retention-days: 5
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-distribution
+          path: dist
+      - name: Publish APK and desktop tools
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          cat > ../notes.md <<'NOTES'
+          ## Stoney Desk 0.5.0
+          横屏桌面时钟，支持双城地球、夜间灯光、定位或手选城市天气、玻璃控件与三款程序绘制的背景。
+
+          - Android 10 及以上安装 **StoneyDesk-0.5.0.apk**。可离线使用时钟，音乐默认连接平板上的网易云音乐。长按空白处进入设置。
+          - 仅在连接电脑时下载对应系统的 **StoneyDesk-LAN**。Apple 芯片选 macOS-arm64，Intel 芯片选 macOS-x64。Windows 与 Linux 提供 x64 版。电脑程序未做平台代码签名或公证，请核对来源和 SHA256SUMS。
+          - 打开电脑上 YesPlayMusic 的 MCP 服务，在终端启动解压后的工具。选择可信的家庭网卡，在平板的「媒体连接 → 同一网络」输入电脑地址和本次配对码。[电脑工具使用说明](https://github.com/mylonite5837/stoney-desk-public/blob/v0.5.0/desktop-lan/README.md)
+          - 应用按需请求通知使用权或大致位置权限，拒绝定位也可手动选城。相邻封面是否可见取决于播放器的队列和可用图片。
+          NOTES
+          gh release create v0.5.0 --target "$GITHUB_SHA" --title 'Stoney Desk 0.5.0' --notes-file ../notes.md \
+            StoneyDesk-0.5.0.apk StoneyDesk-LAN-macOS-arm64.tar.gz StoneyDesk-LAN-macOS-x64.tar.gz \
+            StoneyDesk-LAN-Linux-x64.tar.gz StoneyDesk-LAN-Windows-x64.zip SHA256SUMS
+          gh release view v0.5.0 --json url,isDraft,assets -q '{url,isDraft,files:[.assets[]|{name,size,digest}]}'
