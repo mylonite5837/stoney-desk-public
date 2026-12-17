@@ -19,12 +19,23 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-java@v5
+        if: github.event_name == 'workflow_dispatch'
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           gradle-version: '8.9'
+      - name: Verify the published Android package
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download v0.5.0 -p StoneyDesk-0.5.0.apk
+          echo "10441f7054e3397201cc8115754bb312bdad150732092beaf3fab5f9539d330b  StoneyDesk-0.5.0.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose StoneyDesk-0.5.0.apk
       - name: Exercise the public edition on a fresh 3:2 tablet
         shell: bash
         run: |
@@ -35,26 +46,18 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME" evidence
           app=desk.stoney.publicapp
           image='system-images;android-35;default;x86_64'
-          if [[ ! -s android/src/main/assets/earth-blue-marble.jpg || ! -s android/src/main/assets/earth-night.jpg ]]; then
-            if [[ -f earth-assets.sh ]]; then
-              bash earth-assets.sh
-            elif [[ -f tools/earth-assets.sh ]]; then
-              bash tools/earth-assets.sh android/src/main/assets
-            fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            bash earth-assets.sh
+            (cd android && gradle assembleDebug --console=plain --no-daemon) &
+            build_pid=$!
           fi
-          for name in earth-blue-marble.jpg earth-night.jpg; do
-            test -s "android/src/main/assets/$name"
-          done
-          # Overlap the Gradle build and the emulator package download.
-          (cd android && gradle assembleDebug --console=plain --no-daemon) &
-          build_pid=$!
           sudo chown "$(id -u)" /dev/kvm
           sdkmanager --install "emulator" "platform-tools" "$image" > evidence/sdk.log
           printf 'no\n' | avdmanager create avd --force --name desk --package "$image"
           config="$ANDROID_AVD_HOME/desk.avd/config.ini"
           sed -i -E '/^(hw.lcd.(width|height|density)|showDeviceFrame|skin.dynamic|skin.name|skin.path) *=/d' "$config"
           printf '%s\n' hw.lcd.width=1000 hw.lcd.height=1500 hw.lcd.density=200 skin.dynamic=yes showDeviceFrame=no >> "$config"
-          wait "$build_pid"
+          if [[ -n "${build_pid:-}" ]]; then wait "$build_pid"; fi
           adb start-server
           emulator -avd desk -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim \
             -accel on -gpu swiftshader -memory 2560 -cores 2 -camera-back none -camera-front none \
@@ -87,7 +90,11 @@ jobs:
           # sys.boot_completed precedes the launcher's first layout and several
           # system package optimizations on a newly created software-rendered AVD.
           sleep 15
-          adb install android/build/outputs/apk/debug/*.apk
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            adb install android/build/outputs/apk/debug/*.apk
+          else
+            adb install StoneyDesk-0.5.0.apk
+          fi
           # Only approximate, foreground positioning is allowed. Never grant
           # access to a simulated location or notification listener in this run.
           check_permissions() {
@@ -174,10 +181,12 @@ jobs:
           shot("00-home")
           choices=settings("00-backgrounds")
           for name,label in (("ridges","叠峦"), ("sun","晨曦"), ("tide","潮汐")):
+              tap(choices,"外观")
               choices=screen("art-"+name,label,"关闭设置")
               x,y=choices[label]
               adb("shell","input","tap",x,y-55)
-              time.sleep(1.5)
+              picked=screen("selected-"+name,"已选中",label,"关闭设置",settle=1.5)
+              assert abs(picked["已选中"][0]-x)<120, picked
               tap(choices,"关闭设置")
               time.sleep(2)
               shot("home-"+name)
