@@ -58,7 +58,7 @@ fun ClockStack(now:LocalDateTime, weather:Weather?, spacing:Float, modifier:Modi
         Column(horizontalAlignment=Alignment.CenterHorizontally) {
             Numerals(stamp.take(2),h*.291f,FontWeight.Bold)
             Spacer(Modifier.height(h*.019f*spacing))
-            Numerals(stamp.takeLast(2),h*.312f,FontWeight.Light)
+            Numerals(stamp.takeLast(2),h*.312f,FontWeight.Normal)
             Spacer(Modifier.height(h*.022f*spacing))
             Text(now.format(shortDate),fontSize=(h.value*.039f).sp,
                 lineHeight=(h.value*.047f).sp,maxLines=1, softWrap=false)

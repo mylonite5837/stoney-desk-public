@@ -1,2 +1,4 @@
 cryptography>=44.0.3,<52
 psutil>=6.1,<8
+Pillow>=11.3,<14
+certifi>=2025.1.31

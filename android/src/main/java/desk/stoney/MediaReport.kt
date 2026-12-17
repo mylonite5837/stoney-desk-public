@@ -41,10 +41,13 @@ internal fun assessQueue(e:QueueEvidence):QueueVerdict = with(e) {
             "本次列表里没有相邻曲目。可以从较长歌单的中间开始播放再测。")
         !hasState -> QueueVerdict("已读到队列，缺少播放状态",
             "系统没有返回可用的播放状态，暂时无法判断跳转能力和当前位置。")
+        !jump && matchedSession && consistent && prepared>0 -> QueueVerdict(
+            "已定位当前曲目，未声明按曲目跳转",
+            "第 ${activeIndex+1} 项，侧边封面已加载 $loaded / $prepared。通过上一首、下一首切换，随机播放顺序可能不同。",true)
         !jump && (!matchedSession || prepared>0) -> QueueVerdict("有队列，桌面状态正在变化",
             "此次查询未声明按曲目跳转，与桌面记录暂时不一致。请稍后重新检测。")
         !jump -> QueueVerdict("有队列，未声明按曲目跳转",
-            "系统返回了 ${size} 首歌。当前版本只展示能直接点选的侧边唱片，因此隐藏了它们。")
+            "系统返回了 ${size} 首歌。尚未确认唯一的当前曲目，请切换歌曲后重试。")
         !activeKnown -> QueueVerdict("缺少当前队列编号",
             "播放器给出了列表，但没有标出正在播放哪一项。可参考下方的匹配结果。")
         invalidIds>0 || duplicates>0 -> QueueVerdict("队列编号有缺失或重复",

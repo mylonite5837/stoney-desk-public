@@ -4,6 +4,20 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class MusicTest {
+    @Test fun buttonAnimationDoesNotPreviewIntermediateTracks(){
+        for(i in 2..7)assertNull(sleeveFocus(7,i,false,null))
+        assertNull(sleeveFocus(7,7,true,null))
+        assertEquals(SleeveFocus(4,true),sleeveFocus(7,4,true,null))
+        assertEquals(SleeveFocus(4,false),sleeveFocus(7,6,false,4))
+        assertNull(sleeveFocus(4,6,false,4))
+    }
+    @Test fun partialMetadataOnlyUsesTheSameTrack(){
+        val s=Song("New","",trackId="next",queueIndex=1,sampled=0,queue=listOf(
+            QueueItem(0,"old","Old","Old Artist"),QueueItem(1,"next","New","New Artist")))
+        assertEquals(TrackLabels("New","New Artist"),s.playbackLabels())
+        assertEquals(TrackLabels("New",""),s.copy(trackId="different").playbackLabels())
+        assertEquals(TrackLabels("Old",""),s.copy(title="Old").playbackLabels())
+    }
     @Test fun longNamesCannotMovePlaybackControls(){
         val samples=listOf("A Walk","在夏天结束以前\n再去一次海边","長".repeat(600),
             "Title / 创作者 / 混音版 – ".repeat(300), "🎹".repeat(100), "a".repeat(4000))

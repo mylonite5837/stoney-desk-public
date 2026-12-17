@@ -6,6 +6,8 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import java.util.concurrent.Executors
 import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaController
@@ -149,8 +151,10 @@ internal fun nativePosition(position:Long,updated:Long,now:Long,speed:Float,play
     return (seconds+extra).coerceIn(0.0,if(duration>0)duration else Double.MAX_VALUE)
 }
 
+internal fun localSkipBudget(hops:Int)=minOf(20000L,2400L*hops)
+
 internal fun nativeTarget(index:Int,center:Int,actual:String?,expected:String?):Boolean =
-    center>=0 && index>=0 && kotlin.math.abs(index-center) in 1..2 &&
+    center>=0 && index>=0 && index!=center &&
         !expected.isNullOrBlank() && actual==expected
 
 private fun PlaybackState?.supports(bit:Long)=((this?.actions?:0L) and bit)!=0L
@@ -218,7 +222,7 @@ private class SessionWorker(private val app:Context,
 
     fun close(){
         handler.removeCallbacksAndMessages(null)
-        handler.post{detach();thread.quitSafely()}
+        handler.post{detach();loader.shutdownNow();thread.quitSafely()}
     }
 
     private fun detach(){
@@ -227,7 +231,45 @@ private class SessionWorker(private val app:Context,
         unbind()
     }
 
+    private var browser:android.media.browse.MediaBrowser?=null
+    private val resync=Runnable{current?.let{controller->guarded{
+        if(!access())return@guarded
+        meta=controller.metadata
+        playback=controller.playbackState
+        queue=controller.queue.orEmpty()
+        prepared=null
+        emit()
+    }}}
+    private fun refreshQueue(controller:MediaController){
+        handler.removeCallbacks(resync)
+        handler.postDelayed(resync,850L)
+        if(browser!=null || controller!==current)return
+        runCatching{
+            val service=app.packageManager.queryIntentServices(
+                Intent(android.service.media.MediaBrowserService.SERVICE_INTERFACE).setPackage(CLOUD_MUSIC),0)
+                .mapNotNull{it.serviceInfo}.firstOrNull{it.enabled && it.exported && it.packageName==CLOUD_MUSIC}
+                ?:return
+            val callback=object:android.media.browse.MediaBrowser.ConnectionCallback(){
+                override fun onConnected(){
+                    if(controller!==current)return
+                    val live=browser?:return
+                    if(live.isConnected && live.sessionToken==controller.sessionToken)handler.post(resync)
+                    else runCatching{live.disconnect()}
+                }
+            }
+            browser=android.media.browse.MediaBrowser(app,ComponentName(CLOUD_MUSIC,service.name),callback,null)
+            browser?.connect()
+        }
+    }
     private fun unbind(){
+        handler.removeCallbacks(resync)
+        runCatching{browser?.disconnect()}
+        browser=null
+        generation++
+        follow=null
+        fetching.clear()
+        failed.clear()
+        covers.evictAll()
         callback?.let{runCatching{current?.unregisterCallback(it)}}
         callback=null
         current=null
@@ -256,7 +298,11 @@ private class SessionWorker(private val app:Context,
                 if(selected===current)guarded{operation();emit()}
             }
             override fun onPlaybackStateChanged(state:PlaybackState?){update{playback=state}}
-            override fun onMetadataChanged(metadata:MediaMetadata?){update{meta=metadata;prepared=null}}
+            override fun onMetadataChanged(metadata:MediaMetadata?){update{
+                meta=metadata
+                prepared=null
+                if(queue.center(playback,meta)<0)refreshQueue(selected)
+            }}
             override fun onQueueChanged(items:MutableList<MediaSession.QueueItem>?){
                 update{queue=items.orEmpty();prepared=null}
             }
@@ -277,33 +323,103 @@ private class SessionWorker(private val app:Context,
         meta=selected.metadata
         info=selected.playbackInfo
         queue=runCatching{selected.queue.orEmpty()}.getOrDefault(emptyList())
+        if(queue.center(playback,meta)<0)refreshQueue(selected)
         emit()
     }
 
-    private fun centerId():Long {
-        if(!playback.supports(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM))return MediaSession.QueueItem.UNKNOWN_ID.toLong()
-        return playback?.activeQueueItemId?:MediaSession.QueueItem.UNKNOWN_ID.toLong()
+    private val loader=Executors.newFixedThreadPool(4)
+    private val covers=android.util.LruCache<String,ImageBitmap>(36)
+    private val fetching=mutableSetOf<String>()
+    private val failed=mutableMapOf<String,Long>()
+    private var generation=0
+    private val followTimeout=Runnable { expireFollow() }
+    private fun expireFollow(){
+        if(follow!=null){
+            follow=null
+            warning("切歌超时，已同步当前播放位置")
+            resync.run()
+        }
+    }
+    private var follow:Follow?=null
+        set(value){
+            field=value
+            handler.removeCallbacks(followTimeout)
+            if(value!=null)handler.postDelayed(followTimeout,
+                (value.until-SystemClock.elapsedRealtime()).coerceIn(1L,3500L))
+        }
+    private data class Follow(val from:String,val via:String,val index:Int,val target:Int,val delta:Int,
+        val path:List<MediaSession.QueueItem>,val until:Long)
+
+    private fun browse(song:Song,at:Int):Song {
+        if(at !in queue.indices || song.queueIndex !in queue.indices)return song
+        val order=(max(0,at-8)..minOf(at+8,queue.lastIndex)).sortedBy{kotlin.math.abs(it-at)}
+        val images=order.associateWith{i->if(i==song.queueIndex)song.image else side(queue[i])}
+        return song.copy(queue=song.queue.map{item->
+            val pic=when {
+                item.index==song.queueIndex -> song.image
+                item.index in images -> images[item.index]?:item.image
+                kotlin.math.abs(item.index-at)<=14 -> item.image
+                else -> null
+            }
+            if(pic===item.image)item else item.copy(image=pic)
+        })
     }
 
-    private fun prepare(id:Long):Song{
+    private fun artKey(item:MediaSession.QueueItem)=item.description.mediaId?.takeIf{it.isNotBlank()}?:"queue:"+item.key()
+    private fun side(item:MediaSession.QueueItem):ImageBitmap?{
+        val key=artKey(item)
+        covers.get(key)?.let{return it}
+        val d=item.description
+        scaled(d.iconBitmap,null,300)?.asImageBitmap()?.let{covers.put(key,it);return it}
+        val uri=d.iconUri
+        if(uri==null && songNumber(d.mediaId)==null)return null
+        if((failed[key]?:0L)>SystemClock.elapsedRealtime() || !fetching.add(key))return null
+        val epoch=generation
+        loader.execute{
+            val bitmap=sleeveBitmap(app,uri,d.mediaId,d.title?.toString().orEmpty())
+            handler.post{
+                if(epoch==generation){
+                    fetching.remove(key)
+                    if(bitmap==null){
+                        if(failed.size>=64)failed.clear()
+                        failed[key]=SystemClock.elapsedRealtime()+60000L
+                    }else{
+                        val picture=bitmap.asImageBitmap()
+                        covers.put(key,picture)
+                        val song=prepared
+                        if(song!=null && song.queue.any{it.trackId==item.key() && it.image==null}){
+                            prepared=song.copy(queue=song.queue.map{
+                                if(it.trackId==item.key() && it.image==null)it.copy(image=picture) else it
+                            })
+                            guarded{emit()}
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun centerId():Long = playback?.activeQueueItemId?:-1L
+
+    private fun prepare():Song{
         val fields=meta
         val desc=fields?.description
-        val center=if(id==MediaSession.QueueItem.UNKNOWN_ID.toLong()) -1 else queue.indexOfFirst{it.queueId==id}
-        val index=if(center>=0 && queue[center].queueId==id &&
-            queue.all{it.queueId!=MediaSession.QueueItem.UNKNOWN_ID.toLong()} &&
-            queue.distinctBy{it.queueId}.size==queue.size) center else -1
+        val index=queue.center(playback,fields)
         val active=queue.getOrNull(index)?.description
         val art=fields?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?:fields?.getBitmap(MediaMetadata.METADATA_KEY_ART)?:desc?.iconBitmap?:active?.iconBitmap
         val image=scaled(art,desc?.iconUri?:active?.iconUri,840)
         val colors=if(image==null)defaultColors else runCatching{lightBands(image)}.getOrDefault(defaultColors)
-        val cover=image?.asImageBitmap()
+        val currentItem=queue.getOrNull(index)
+        if(image!=null && currentItem!=null)scaled(image,null,300)?.let{covers.put(artKey(currentItem),it.asImageBitmap())}
+        val cover=image?.asImageBitmap()?:currentItem?.let{side(it)}
         val neighbours=if(index<0)emptyList() else
-            (max(0,index-2)..minOf(index+2,queue.lastIndex)).map { i->
+            queue.indices.map { i->
                 val item=queue[i]
                 val d=item.description
                 QueueItem(i,item.key(),d.title?.toString().orEmpty(),d.subtitle?.toString().orEmpty(),
-                    if(i==index)cover else scaled(d.iconBitmap,d.iconUri,300)?.asImageBitmap())
+                    if(i==index)cover else null)
             }
         fun text(field:String,first:CharSequence?,second:CharSequence?) =
             fields?.getString(field)?.takeIf{it.isNotBlank()}?:first?.toString()?:second?.toString().orEmpty()
@@ -312,13 +428,40 @@ private class SessionWorker(private val app:Context,
             duration=(fields?.getLong(MediaMetadata.METADATA_KEY_DURATION)?:0L).coerceAtLeast(0L)/1000.0,
             image=cover,colors=colors,version=3,local=true,
             trackId=queue.getOrNull(index)?.key()?:"local:"+fields.key(),
-            queueIndex=index,queueLength=if(index>=0)queue.size else 0,queue=neighbours)
+            queueIndex=index,queueLength=if(index>=0)queue.size else 0,queue=neighbours).let{browse(it,index)}
     }
 
     private fun emit(){
         val controller=current?:return
+        // On players that only advertise prev/next, each hop generates
+        // metadata, playback and artwork callbacks. Validate every hop but
+        // publish only the destination, or the real position on interruption.
+        val step=follow
+        if(step!=null){
+            val at=queue.center(playback,meta)
+            val key=queue.getOrNull(at)?.key()
+            if(SystemClock.elapsedRealtime()<=step.until && access()){
+                if(at<0 || (at==step.index-step.delta && key==step.from))return
+                if(at==step.index && key==step.via && at!=step.target){
+                    val dest=at+step.delta
+                    val live=controller.queue.orEmpty()
+                    if(controller.metadata?.key()==meta.key() &&
+                        live.getOrNull(at)?.key()==step.via &&
+                        live.getOrNull(dest)?.key()==step.path[dest].key() &&
+                        live.getOrNull(step.target)?.key()==step.path[step.target].key()){
+                        follow=step.copy(from=step.via,via=step.path[dest].key(),index=dest)
+                        skip(controller,step.delta)
+                        if(follow!=null)return
+                    }
+                }
+            }
+            follow=null
+            if(at!=step.target || key!=step.path[step.target].key())
+                warning("播放顺序变化，已停止连续切歌")
+            prepared=null
+        }
         val id=centerId()
-        val song=prepared?.takeIf{preparedFor==id}?:prepare(id).also{prepared=it;preparedFor=id}
+        val song=prepared?.takeIf{preparedFor==id}?:prepare().also{prepared=it;preparedFor=id}
         val state=playback
         val playing=state?.state==PlaybackState.STATE_PLAYING
         val now=SystemClock.elapsedRealtime()
@@ -344,12 +487,30 @@ private class SessionWorker(private val app:Context,
         }catch(_:Exception){null}
     }
 
+    private fun skip(controller:MediaController,dir:Int){
+        val action=if(dir>0)PlaybackState.ACTION_SKIP_TO_NEXT else PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        if(!controller.playbackState.supports(action)){follow=null;warning("播放器未提供该方向的切歌");return}
+        if(dir>0)controller.transportControls.skipToNext() else controller.transportControls.skipToPrevious()
+    }
+
     fun send(seen:LocalSnapshot,command:Command){
         handler.post {
             val controller=current
             if(controller==null || controller.sessionToken!=seen.token)return@post
             try {
                 if(!access()){refresh();return@post}
+                if(command.name=="browse"){
+                    val currentSong=prepared?:return@post
+                    if(currentSong.trackId==seen.song.trackId && currentSong.queueIndex==seen.song.queueIndex){
+                        prepared=browse(currentSong,command.value?.toInt()?:return@post)
+                        emit()
+                    }
+                    return@post
+                }
+                if(follow!=null){
+                    follow=null
+                    handler.post(resync)
+                }
                 val controls=controller.transportControls
                 val value=command.value?.takeIf{it.isFinite()}
                 when(command.name){
@@ -364,7 +525,7 @@ private class SessionWorker(private val app:Context,
                             warning("歌曲已切换，请重新调整进度")
                         else controls.seekTo((value.coerceIn(0.0,seen.song.duration)*1000).toLong())
                     }
-                    "volume","system-volume"->{
+                    "volume"->{
                         val volume=controller.playbackInfo
                         if(value==null || volume.maxVolume<=0 ||
                             volume.volumeControl!=VolumeProvider.VOLUME_CONTROL_ABSOLUTE)
@@ -377,8 +538,7 @@ private class SessionWorker(private val app:Context,
                         val i=value?.toInt()?:-1
                         val target=live.getOrNull(i)
                         val center=seen.song.queueIndex
-                        if(target==null || !state.supports(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM) ||
-                            live.getOrNull(center)?.queueId!=state?.activeQueueItemId ||
+                        if(target==null || live.center(state,controller.metadata)!=center ||
                             live.getOrNull(center)?.key()!=seen.song.trackId ||
                             !nativeTarget(i,center,target.key(),command.expected)){
                             warning("播放队列已更新，请重新选择")
@@ -386,10 +546,29 @@ private class SessionWorker(private val app:Context,
                             queue=live
                             prepared=null
                             emit()
-                        }else controls.skipToQueueItem(target.queueId)
+                        }else if(state.supports(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM) && target.queueId != -1L &&
+                            live.count{it.queueId==target.queueId}==1){
+                            controls.skipToQueueItem(target.queueId)
+                        }else if(state.supports(PlaybackState.ACTION_PLAY_FROM_MEDIA_ID) &&
+                            !target.description.mediaId.isNullOrBlank() &&
+                            live.count{it.description.mediaId==target.description.mediaId}==1){
+                            controls.playFromMediaId(target.description.mediaId.orEmpty(),null)
+                        }else{
+                            val dir=if(i>center)1 else -1
+                            if(kotlin.math.abs(i-center)>1){
+                                val via=live[center+dir].key()
+                                if(seen.song.queue.none{it.index==center+dir && it.trackId==via}){
+                                    warning("队列已更新，请重新选择");return@post
+                                }
+                                follow=Follow(seen.song.trackId,via,center+dir,i,dir,live,
+                                    SystemClock.elapsedRealtime()+localSkipBudget(kotlin.math.abs(i-center)))
+                            }
+                            skip(controller,dir)
+                        }
                     }
                 }
             }catch(_:Exception){
+                follow=null
                 warning("操作未完成，请检查网易云音乐播放状态")
                 refresh()
             }

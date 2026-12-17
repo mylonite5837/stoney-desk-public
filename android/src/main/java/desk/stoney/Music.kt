@@ -52,6 +52,40 @@ internal fun musicLanes(h:Float,w:Float): MusicLanes {
 private val compactSpace=Regex("""[\s\p{Z}]+""")
 internal fun trackLabel(text:String)=text.take(2048).replace(compactSpace," ").trim()
 
+internal data class TrackLabels(val title:String,val artist:String)
+
+internal fun Song.playbackLabels():TrackLabels {
+    if(title.isBlank() || artist.isBlank()){
+        val row=queue.firstOrNull{it.index==queueIndex && it.trackId==trackId}
+        if(row!=null && row.title.isNotBlank() && (title.isBlank() || title==row.title))
+            return TrackLabels(row.title,artist.ifBlank{row.artist})
+    }
+    return TrackLabels(title,artist)
+}
+
+@Composable
+private fun stableTrackLabels(song:Song,focus:SleeveFocus?=null):TrackLabels {
+    val actual=song.playbackLabels()
+    // Some sessions publish an empty or partial record between tracks. Hold
+    // both lines together briefly. Complete metadata is shown synchronously.
+    var last by remember(song.local){mutableStateOf(actual)}
+    val incomplete=actual.title.isBlank() || actual.artist.isBlank()
+    LaunchedEffect(actual){
+        if(incomplete)delay(550L)
+        last=actual
+    }
+    if(focus!=null && focus.index!=song.queueIndex){
+        val choice=song.queue.firstOrNull{it.index==focus.index}
+        if(choice!=null && choice.title.isNotBlank()){
+            val prefix=if(focus.preview)"轻点封面播放" else ""
+            val subtitle=if(prefix.isEmpty())choice.artist else if(choice.artist.isBlank())prefix else "$prefix · ${choice.artist}"
+            return TrackLabels(choice.title,subtitle)
+        }
+    }
+    val pair=if(incomplete && last.title.isNotBlank())last else actual
+    return if(pair.title.isBlank())TrackLabels("等待播放","") else pair
+}
+
 // Compose scales sp with the user's accessibility settings. Sizing against
 // the actual reserved lane prevents text spilling outside its row at 2x.
 @Composable
@@ -64,13 +98,11 @@ private fun LabelLane(raw:String,height:Dp,lines:Int,centered:Boolean,artist:Boo
         val fontSize=with(LocalDensity.current){(line*(if(artist).67f else .68f)).toSp()}
         val leading=with(LocalDensity.current){(line*.868f).toSp()}
         val label=remember(raw){trackLabel(raw)}
-        Crossfade(label,animationSpec=tween(230),label="曲目信息"){text ->
-            Text(text,fontSize=fontSize,lineHeight=leading,
-                color=Color.White.copy(if(artist).76f else 1f),
-                fontWeight=if(artist)FontWeight.Normal else FontWeight.SemiBold,
-                textAlign=if(centered)TextAlign.Center else TextAlign.Start,
-                maxLines=lines,overflow=TextOverflow.Ellipsis)
-        }
+        Text(label,fontSize=fontSize,lineHeight=leading,
+            color=Color.White.copy(if(artist).76f else 1f),
+            fontWeight=if(artist)FontWeight.Normal else FontWeight.SemiBold,
+            textAlign=if(centered)TextAlign.Center else TextAlign.Start,
+            maxLines=lines,overflow=TextOverflow.Ellipsis)
     }
 }
 
@@ -123,10 +155,12 @@ fun MusicWidget(song:Song,send:(String,Double?)->Unit,expand:()->Unit,modifier:M
     BoxWithConstraints(modifier.clipToBounds(),contentAlignment=Alignment.Center){
         val lanes=musicLanes(maxHeight.value,maxWidth.value)
         Column(horizontalAlignment=Alignment.CenterHorizontally) {
-            CoverFlow(song,lanes.cover.dp,send,expand)
+            var focus by remember(song.trackId,song.queueIndex){mutableStateOf<SleeveFocus?>(null)}
+            val labels=stableTrackLabels(song,focus)
+            CoverFlow(song,lanes.cover.dp,send,expand){focus=it}
             Spacer(Modifier.height(lanes.gap.dp))
-            LabelLane(song.title.ifBlank{"等待播放"},lanes.title.dp,2,true)
-            LabelLane(song.artist,lanes.artist.dp,1,true,true)
+            LabelLane(labels.title,lanes.title.dp,2,true)
+            LabelLane(labels.artist,lanes.artist.dp,1,true,true)
             Spacer(Modifier.height(lanes.transportGap.dp))
             Transport(song.playing,lanes.controls.dp){send(it,null)}
         }
@@ -163,8 +197,9 @@ private fun PlaybackPanel(song:Song,send:(String,Double?)->Unit,progress:Double,
         Column(Modifier.fillMaxWidth()){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    LabelLane(song.title.ifBlank{"等待播放"},titleHeight,2,false)
-                    LabelLane(song.artist,artistHeight,1,false,true)
+                    val labels=stableTrackLabels(song)
+                    LabelLane(labels.title,titleHeight,2,false)
+                    LabelLane(labels.artist,artistHeight,1,false,true)
                 }
                 if(!song.local){
                     Spacer(Modifier.width(10.dp))
@@ -282,7 +317,7 @@ fun MusicScreen(song:Song,send:(String,Double?)->Unit,lines:List<Lyric>?,loadLyr
                 if(lyrics){
                     Spacer(Modifier.height(h*.02f))
                     Column(Modifier.fillMaxWidth(.80f)){
-                        LabelLane(song.title,h*.125f,2,true)
+                        LabelLane(stableTrackLabels(song).title,h*.125f,2,true)
                         Spacer(Modifier.height(maxOf(14.dp,h*.02f)))
                         Transport(song.playing,h*.10f){send(it,null)}
                     }

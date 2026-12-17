@@ -37,7 +37,7 @@ import kotlin.math.roundToInt
 
 // The source display list contains just the backdrop and its particle plane.
 // No Window screenshot, readback, recursion into the controls, or bitmap copies.
-internal class GlassScene(val layer:GraphicsLayer,val owner:android.view.View){
+internal class GlassScene(val layer:GraphicsLayer,val owner:android.view.View,val night:Boolean=false){
     var origin by mutableStateOf(Offset.Zero)
     var ready by mutableStateOf(false)
 }
@@ -139,6 +139,7 @@ half4 main(float2 uv) {
 private const val LETTER="""
 uniform shader profile;
 uniform float2 mapScale;
+uniform float night;
 half4 main(float2 uv) {
     float2 p=uv-pad;
     float3 mapValue=float3(profile.eval(p*mapScale).rgb);
@@ -148,28 +149,37 @@ half4 main(float2 uv) {
     float t2=t*t;
     float t3=t2*t;
     float t5=t3*t2;
-    float rim=curve((t-.965)/.164);
-    float inner=curve((t-.69)/.237);
-    float rise=bounds.y*(.041*t3+.231*t5*t2)*.42;
-    float2 ray=uv+n*(rise+.018*bounds.y*t);
-    float2 split=float2(2.15*n.x-1.35*n.y*(1.0-abs(n.x)),1.45*n.y*n.x*n.x);
-    float3 c=spectrum(ray,split*(dp*t5));
+    // A gently magnifying face and one bright, directional meniscus.
+    // The stored normal points outward. Bending the face as a whole
+    // keeps sharp wallpaper detail continuous across each stroke.
+    float2 q=p/bounds-.5;
+    float2 face=float2(.068*q.x+.042*q.y, .075*q.y-.024*q.x);
+    float2 ray=uv-bounds.y*(face+n*(.008*t+.036*t3+.027*t5));
+    float3 c=spectrum(ray,n*(.72*dp*t5));
     float b=luma(c);
-    float direct=dot(n,float2(-.47,-.883));
-    float light=direct*direct;
-    float opposing=light*light;
-    // Broad skylight reflection across the body keeps the clock legible
-    // from a distance. Its strength follows the refracted scene and tilt.
-    float y=p.y/bounds.y;
-    float sky=curve((y-.27+.065*n.x)/.37)+.68*curve((y-.88-.07*n.x)/.24);
-    float face=1.0-smoothstep(.49,.92,t);
-    float lift=(.22+.21*sky+.065*direct)*face;
-    c*=1.0-.09*b-inner*(.21+.14*b)-.03*t;
-    float silver=(.145+lift)*(1.0-.37*b)+.05*t+.105*opposing*inner+
-        rim*(.28+.29*opposing+.075*direct);
-    c=mix(c,float3(.964,.982,1.0),clamp(silver,0.0,.87));
-    float a=.88+.115*t;
-    return half4(c*a,a);
+    float incidence=clamp(dot(n,float2(-.52,-.854)),-1.0,1.0);
+    float key=max(0.0,incidence);
+    float bounce=max(0.0,-incidence);
+    float edge=smoothstep(.76,.975,t);
+    float y=q.y+.5;
+    float diagonal=y+.27*q.x;
+    float skylight=1.0-smoothstep(.09,.71,diagonal);
+    float ribbon=curve((diagonal-.26)/.25);
+    float reflected=curve((diagonal-.83)/.24);
+    // A single broad softbox reflection, without concentric white bands.
+    float faceLight=.105+.112*(1.0-b)+.104*skylight+.083*ribbon+.054*reflected;
+    float rim=edge*(.20+.50*key+.32*bounce*bounce);
+    float glint=.105*t2*key*key+.075*t2*bounce;
+    c=mix(float3(b),c,1.13);
+    c*=1.04-.14*smoothstep(.54,.98,b)-.1*t2*(1.0-edge);
+    float3 light=mix(float3(.82,.94,1.0),float3(1.0),.36+.64*edge);
+    c=mix(c,light,clamp(faceLight+rim+glint,.0,.96));
+    if(night>.5){
+        float ember=.34+.14*skylight+.34*rim+.12*ribbon;
+        c=float3(ember,.19*ember,.155*ember);
+    }
+    float a=.96+.04*t;
+    return half4(clamp(c,0.0,1.0)*a,a);
 }
 """
 
@@ -209,6 +219,7 @@ internal class GlassWindow(private val scene:GlassScene,private val crop:Graphic
                     shader.setInputBuffer("profile",BitmapShader(map,TileMode.CLAMP,TileMode.CLAMP).apply{
                         filterMode=BitmapShader.FILTER_MODE_LINEAR
                     })
+                    shader.setFloatUniform("night",if(scene.night)1f else 0f)
                     shader.setFloatUniform("mapScale",map.width/size.width,map.height/size.height)
                 }else{
                     shader.setFloatUniform("radius",radiusPx)

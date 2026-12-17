@@ -296,7 +296,7 @@ internal fun Settings(prefs:DeskPrefs, update:(DeskPrefs)->Unit, status:String,
                                 DividerLine()
                                 Text("手势",fontWeight=FontWeight.SemiBold,fontSize=20.sp)
                                 for((gesture,action) in listOf("空白处左右滑动" to "切换主模式","右栏上下滑动" to "切换组件",
-                                    "横滑唱片或轻点侧边" to "切换歌曲","点按中央封面" to "展开播放器","双击时间" to "进入专注","长按空白处" to "打开设置","下滑" to "退出二级页面")){
+                                    "横滑唱片" to "浏览队列，轻点封面播放","点按当前歌曲" to "展开播放器","双击时间" to "进入专注","长按空白处" to "打开设置","下滑" to "退出二级页面")){
                                     Row(Modifier.fillMaxWidth()){Text(gesture,modifier=Modifier.weight(1f));Note(action)}
                                 }
                             }

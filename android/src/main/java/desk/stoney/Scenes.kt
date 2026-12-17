@@ -18,7 +18,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import java.time.LocalDateTime
@@ -33,18 +37,32 @@ private val dayStamp = DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHIN
 @Composable
 private fun Dp.clockSize(): TextUnit = with(LocalDensity.current) { this@clockSize.toSp() }
 
+// These modes cover the album backdrop. Sample their own surface instead.
 @Composable
-private fun FaceTime(
-    time: String,
-    size: TextUnit,
-    color: Color = Color.White,
-    weight: FontWeight = FontWeight.Medium
-) {
-    Crossfade(time, animationSpec = tween(420), label = "clock minute") { stamp ->
-        Text(stamp, color = color, maxLines = 1, softWrap = false,
-            style = TextStyle(fontWeight = weight, fontSize = size, lineHeight = size,
-                fontFeatureSettings = "tnum",
-                shadow = if(color == Color.White) Shadow(Color.Black.copy(alpha = .24f), Offset(0f,3f),14f) else null))
+private fun ClockSurface(night:Boolean=false, ground:@Composable BoxScope.()->Unit,
+                         clocks:@Composable BoxScope.()->Unit) {
+    val layer=rememberGraphicsLayer()
+    val view=LocalView.current
+    val surface=remember(layer,view,night){GlassScene(layer,view,night)}
+    Box(Modifier.fillMaxSize()){
+        val capture=if(android.os.Build.VERSION.SDK_INT>=33 && view.isHardwareAccelerated)
+            Modifier.onGloballyPositioned{surface.origin=it.positionInRoot()}.drawWithContent{
+                layer.record{this@drawWithContent.drawContent()}
+                surface.ready=true
+                drawLayer(layer)
+            } else Modifier
+        Box(Modifier.matchParentSize().then(capture),content=ground)
+        CompositionLocalProvider(LocalGlassScene provides surface){clocks()}
+    }
+}
+
+@Composable
+private fun FaceTime(time:String,size:TextUnit,weight:FontWeight=FontWeight.Medium) {
+    val night=LocalGlassScene.current?.night==true
+    Crossfade(time,animationSpec=tween(420),label="时间变化"){stamp->
+        if(night && (android.os.Build.VERSION.SDK_INT<33 || !LocalView.current.isHardwareAccelerated))
+            Text(stamp,color=Color(0xffa12522),fontSize=size,fontWeight=weight,maxLines=1)
+        else GlassText(stamp,size,weight)
     }
 }
 
@@ -68,7 +86,10 @@ fun DigitalScene(now: LocalDateTime) {
 fun NightScene(now: LocalDateTime) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val extent = minOf(maxWidth, maxHeight * 1.75f)
-        FaceTime(now.format(clockStamp), (extent * .195f).clockSize(), Color(0xFFB12C28))
+        val size=(extent * .195f).clockSize()
+        ClockSurface(night=true,ground={Spacer(Modifier.fillMaxSize().background(Color.Black))}){
+            Box(Modifier.align(Alignment.Center)){FaceTime(now.format(clockStamp),size)}
+        }
     }
 }
 
@@ -87,7 +108,7 @@ private fun PlanetClock(
             modifier=Modifier.fillMaxWidth(.9f),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             fontWeight=FontWeight.Medium,fontSize=(diameter*.066f).clockSize())
-        FaceTime(here.format(clockStamp),(diameter*.235f).clockSize(),weight=FontWeight.Light)
+        FaceTime(here.format(clockStamp),(diameter*.235f).clockSize(),weight=FontWeight.Normal)
         Text(here.format(dayStamp),color=accent,fontSize=(diameter*.046f).clockSize(),maxLines=1)
         Spacer(Modifier.height(diameter*.076f))
         EarthDisc(view,sun,maps,Modifier.size(diameter).drawWithCache {
@@ -115,23 +136,27 @@ fun WorldScene(now:LocalDateTime) {
     val sun=remember(instant){subsolarPoint(instant)}
     val maps=rememberEarthMaps()
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xff030710))) {
+        val edgePadding=maxWidth*.022f
         val diameter=minOf(maxWidth*.422f,maxHeight*.578f)
-        Spacer(Modifier.fillMaxSize().drawWithCache {
-            val random=kotlin.random.Random(317)
-            val stars=List(360){ Offset(random.nextFloat()*size.width,random.nextFloat()*size.height) }
-            val haze=Brush.radialGradient(listOf(Color(0xff11223b),Color(0xff090f21),Color(0xff030710)),
-                center=Offset(size.width*.5f,size.height*.68f),radius=size.width*.67f)
-            onDrawBehind {
-                drawRect(haze)
-                stars.forEachIndexed{i,p->
-                    drawCircle(Color.White.copy(.09f+(i%11)*.029f),size.height*(if(i%13==0).00135f else .0007f),p)
+        ClockSurface(ground={
+            Spacer(Modifier.fillMaxSize().drawWithCache {
+                val random=kotlin.random.Random(317)
+                val stars=List(360){ Offset(random.nextFloat()*size.width,random.nextFloat()*size.height) }
+                val haze=Brush.radialGradient(listOf(Color(0xff11223b),Color(0xff090f21),Color(0xff030710)),
+                    center=Offset(size.width*.5f,size.height*.68f),radius=size.width*.67f)
+                onDrawBehind {
+                    drawRect(haze)
+                    stars.forEachIndexed{i,p->
+                        drawCircle(Color.White.copy(.09f+(i%11)*.029f),size.height*(if(i%13==0).00135f else .0007f),p)
+                    }
                 }
+            })
+        }){
+            Row(Modifier.fillMaxSize().padding(horizontal=edgePadding),
+                verticalAlignment=Alignment.CenterVertically) {
+                PlanetClock(cities.first,instant,sun,maps,diameter,Modifier.weight(1f))
+                PlanetClock(cities.second,instant,sun,maps,diameter,Modifier.weight(1f))
             }
-        })
-        Row(Modifier.fillMaxSize().padding(horizontal=maxWidth*.022f),
-            verticalAlignment=Alignment.CenterVertically) {
-            PlanetClock(cities.first,instant,sun,maps,diameter,Modifier.weight(1f))
-            PlanetClock(cities.second,instant,sun,maps,diameter,Modifier.weight(1f))
         }
     }
 }
@@ -158,12 +183,17 @@ private fun PhotoFrame(photo: ImageBitmap?, fallback: Int) {
 @Composable
 fun GalleryScene(now: LocalDateTime, photo: ImageBitmap? = null) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val left=maxWidth*.055f
+        val bottomInset=maxHeight*.08f
         val extent = minOf(maxWidth,maxHeight * 1.8f)
-        PhotoFrame(photo, 2)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            .58f to Color.Transparent, 1f to Color(0x84030C23))))
-        Box(Modifier.align(Alignment.BottomStart).padding(start = maxWidth * .055f, bottom = maxHeight * .08f)) {
-            FaceTime(now.format(clockStamp), (extent * .095f).clockSize())
+        ClockSurface(ground={
+            PhotoFrame(photo, 2)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                .58f to Color.Transparent, 1f to Color(0x84030C23))))
+        }){
+            Box(Modifier.align(Alignment.BottomStart).padding(start = left, bottom = bottomInset)) {
+                FaceTime(now.format(clockStamp), (extent * .095f).clockSize())
+            }
         }
     }
 }

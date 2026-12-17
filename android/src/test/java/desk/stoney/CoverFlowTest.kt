@@ -7,6 +7,23 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class CoverFlowTest {
+    @Test fun idleReturnUsesOnlyActualEndSleeves(){
+        assertEquals(5000L,FLOW_IDLE_MS)
+        fun window(i:Int)=(i-2..i+2).map{QueueItem(it,"id$it","曲目$it","")}
+        val home=window(35)
+        for(to in listOf(6,79)){
+            val items=window(to)
+            val rows=returnSleeves(home,items,35,to)
+            val start=if(to<35)30 else 40
+            assertEquals(10,rows.size)
+            assertEquals("id$to",rows.single{it.index==start}.trackId)
+            assertEquals("id35",rows.single{it.index==35}.trackId)
+            assertTrue(rows.zipWithNext().all{it.first.index+1==it.second.index})
+        }
+        assertSame(home,returnSleeves(home,home,35,36))
+        assertEquals(20000L,localSkipBudget(40))
+    }
+
     @Test fun largeFrontAndFourOverlappingSleeves(){
         val spread=sleeveSpread(708f/402f)
         val centre=sleevePose(0f,spread)

@@ -92,7 +92,7 @@ private fun browserFacts(app:Context,browserToken:MediaSession.Token,deskToken:M
     val id=playback?.activeQueueItemId
     val positions=if(id==null || id==MediaSession.QueueItem.UNKNOWN_ID.toLong())emptyList()
         else items.indices.filter{items[it].queueId==id}
-    val current=positions.singleOrNull()
+    val current=items.center(playback,runCatching{controller.metadata}.getOrNull()).takeIf{it>=0}
     val rows=mutableListOf(
         "连接状态" to "已连接",
         "与桌面会话一致" to when{deskToken==null->"无法比对";same->"是";else->"否"},
@@ -105,7 +105,7 @@ private fun browserFacts(app:Context,browserToken:MediaSession.Token,deskToken:M
         "当前队列位置" to when {
             positions.size>1 -> "匹配到多项"
             current==null -> "无法定位"
-            else -> "第 ${current+1} 项"
+            else -> "第 ${current+1} 项"+if(positions.singleOrNull()==current)"" else "（歌曲标识）"
         },
         "按曲目跳转" to when {
             playback==null -> "未知"

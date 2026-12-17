@@ -90,16 +90,16 @@ private fun thumbnail(data:String):ImageBitmap?=runCatching {
     BitmapFactory.decodeByteArray(raw,0,raw.size,opts)?.asImageBitmap()
 }.getOrNull()
 
-fun queueWindow(conn:Connection,tag:String):QueueWindow?{
-    val result=request(conn,Command("queue"),tag)
+fun queueWindow(conn:Connection,tag:String,pivot:Int):QueueWindow?{
+    val result=request(conn,Command("queue",pivot.toDouble()),tag)
     val tracks=result.optJSONArray("tracks")?:return null
-    check(tracks.length() in 0..5)
+    check(tracks.length() in 0..50)
     val items=(0 until tracks.length()).map{
         val obj=tracks.getJSONObject(it)
         QueueItem(obj.getInt("index"),obj.getString("trackId"),obj.field("title"),
             obj.field("artist"),obj.field("cover").takeIf{cover->cover.isNotBlank()}?.let(::thumbnail))
     }
-    return QueueWindow(result.getInt("index"),result.getInt("total"),result.field("tag"),items)
+    return QueueWindow(result.getInt("index"),result.getInt("total"),result.field("tag"),items,pivot)
 }
 
 fun getLyrics(conn:Connection,id:String):List<Lyric>{

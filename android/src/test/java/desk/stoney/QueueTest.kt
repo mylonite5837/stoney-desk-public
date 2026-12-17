@@ -22,7 +22,7 @@ class QueueTest {
         assertEquals(5,playing.queue.size)
         assertEquals(5,track(2).keepNeighbours(playing).queue.size)
         val next=track(3).keepNeighbours(playing)
-        assertEquals(listOf(1,2,3,4),next.queue.map{it.index})
+        assertEquals(listOf(0,1,2,3,4),next.queue.map{it.index})
         assertSame(next,next.withWindow(window))
         val shuffled=track(2).copy(trackId="new")
         assertSame(shuffled,shuffled.withWindow(window))

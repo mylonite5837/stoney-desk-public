@@ -18,6 +18,7 @@ import threading
 import time
 
 import psutil
+import sleeves
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -104,7 +105,7 @@ def text(value):
 
 
 class Player:
-    """Address fixed to loopback. No arbitrary tool calls or filesystem access."""
+    """Address fixed to loopback. Artwork lookup uses only the local player snapshot and cache plus NetEase."""
     def __init__(self, port, token):
         self.port, self.token = port, token
         self.lock = threading.Lock()
@@ -162,22 +163,43 @@ class Player:
     def page(self, offset, limit):
         return self.info("manage_queue", action="list", offset=offset, limit=limit)
 
-    def queue(self, state, tag):
-        page = self.page(max(0, state.get("queueIndex", 0)-2), 5)
+    def queue(self, state, tag, focus=None):
+        if focus is not None and (type(focus) not in (float,int) or not 0 <= focus < 2**31 or int(focus)!=focus):
+            raise Failure(400)
+        radius = 24 if focus is not None else 2
+        pivot = int(focus) if focus is not None else max(0,state.get("queueIndex",0))
+        page = self.page(max(0, pivot-radius), 2*radius+1)
         total = page["total"]
         index = page["index"] if total else -1
         tracks = []
+        if index!=state.get("queueIndex",0) and total or focus is not None and pivot>=total:
+            raise Failure(409)
+        sides = sorted((t for t in page["tracks"] if t["index"]!=index and abs(t["index"]-pivot)<=min(8,radius)),key=lambda t:abs(t["index"]-pivot))
+        budget=12000000
+        images = sleeves.artworks(sides)
         for t in page["tracks"]:
             i = t["index"]
-            if abs(i-index) > 2:
+            if abs(i-pivot) > radius:
                 continue
             item = dict(index=i, trackId=identity(t), title=text(t.get("title")), artist=text(t.get("artist")))
-            art = self.covers.get(item["trackId"])
-            if i != index and art and len(art) <= 1_500_000:
+            art = images.get(i) or self.covers.get(item["trackId"])
+            if i != index and abs(i-pivot)<=8 and art and len(art) <= min(1_500_000,budget):
+                budget-=len(art)
                 item["cover"] = art
             tracks.append(item)
-        if (total and not 0 <= index < total) or [t["index"] for t in tracks] != list(range(max(0,index-2),min(total,index+3))):
+        if (total and not 0 <= index < total) or [t["index"] for t in tracks] != list(range(max(0,pivot-radius),min(total,pivot+radius+1))):
             raise Failure(409)
+        if total and abs(pivot-index)>radius:
+            current=state["track"]
+            tracks.append(dict(index=index,trackId=identity(current),title=text(current.get("title")),artist=text(current.get("artist"))))
+        count = sum("cover" in item for item in tracks)
+        status = (index, count, len(sides))
+        if status != getattr(self, "_last_status", None):
+            self._last_status = status
+            try:
+                print(f"第 {index+1} 首  ·  预取封面 {count} / {len(sides)}",flush=True)
+            except (OSError,UnicodeError):
+                pass
         body = dict(index=index, total=total, tracks=tracks)
         body["tag"] = hashlib.sha256(encode(body)).hexdigest()[:24]
         if tag == body["tag"]:
@@ -220,13 +242,13 @@ class Player:
                 page = self.page(index,1)
                 targets = page["tracks"]
                 if (len(targets) != 1 or targets[0]["index"] != index or
-                        identity(targets[0]) != expected or not 1 <= abs(index-page["index"]) <= 2):
+                        identity(targets[0]) != expected or index==page["index"]):
                     raise Failure(409)
                 self.call("manage_queue", action="play_at", index=index)
             state = self.info("get_now_playing", includeArtwork=False)
             track = state.get("track") or {}
             if action == "queue":
-                return self.queue(state, tag)
+                return self.queue(state, tag, value)
             if action == "lyrics":
                 return self.lyrics(track)
             track_id = identity(track)
@@ -345,7 +367,7 @@ def main():
         raise SystemExit("无法读取本机网络信息，请在电脑上检查网络权限。") from None
     if not options:
         raise SystemExit("未检测到局域网地址，请连接家庭网络后重试。")
-    print("Stoney Desk  ·  同一网络\n请选择和安卓设备在同一个家庭网络的地址。")
+    print("Stoney Desk  ·  同一网络 0.5.5\n请选择和安卓设备在同一个家庭网络的地址。")
     if args.address:
         matches=[i for i in options if str(i.ip)==args.address]
         if len(matches)!=1:

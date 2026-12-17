@@ -44,11 +44,11 @@ class Fixture(BaseHTTPRequestHandler):
 
         def track(i):
             return dict(index=i,title=f"隐私曲目 {p.tracks[i]}",artist="演示歌手",id=p.tracks[i],source="local")
-        data=dict(playing=p.playing,queueLength=7,queueIndex=p.index,track=track(p.index),
+        data=dict(playing=p.playing,queueLength=len(p.tracks),queueIndex=p.index,track=track(p.index),
                   position=p.seek,volume=p.volume,duration=240)
         if name=="manage_queue" and args["action"]=="list":
             start=args["offset"]
-            data=dict(index=p.index,total=7,tracks=[track(i) for i in range(start,min(7,start+args["limit"]))])
+            data=dict(index=p.index,total=len(p.tracks),tracks=[track(i) for i in range(start,min(len(p.tracks),start+args["limit"]))])
         if name=="get_lyrics":
             data=dict(lines=[dict(startMs=4800,text="乙"),dict(startMs=250,text="甲")])
         items=[dict(type="text",text=json.dumps(data))]
@@ -147,6 +147,18 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.fixture.index,4)
         self.lan.player.token="invalid"
         self.assertEqual(self.request("state"),{"error":403})
+
+    def test_browse_without_playback(self):
+        self.fixture.tracks=list(range(120))
+        first=self.request("queue",value=3)
+        self.assertEqual(len(first["tracks"]),28)
+        window=self.request("queue",value=72)
+        self.assertEqual(window["index"],3)
+        self.assertEqual(len(window["tracks"]),50)
+        self.assertEqual(self.fixture.index,3)
+        target=next(t for t in window["tracks"] if t["index"]==72)
+        self.assertEqual(self.request("play-at",value=72,expected=target["trackId"])["queueIndex"],72)
+        self.assertEqual(self.request("queue",value=-1),{"error":400})
 
     def test_control_and_queue(self):
         first=self.request("state")

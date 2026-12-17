@@ -30,13 +30,22 @@ import kotlinx.coroutines.channels.Channel
 import java.time.LocalDateTime
 import kotlin.math.abs
 
+// Only the carousel observes this state, and only while a preview is open.
+// Zero means a finger is still down. Progress ticks never reset the idle time.
+internal val LocalDeskRelease=staticCompositionLocalOf<State<Long>?>{null}
+
 class MainActivity : ComponentActivity() {
     private var foreground by mutableStateOf(false)
+    private val releasedAt=mutableLongStateOf(0L)
     private var lastTouch=SystemClock.elapsedRealtime()
     override fun onStart(){super.onStart();foreground=true}
     override fun onStop(){foreground=false;super.onStop()}
     override fun dispatchTouchEvent(event:MotionEvent):Boolean{
         lastTouch=SystemClock.elapsedRealtime()
+        when(event.actionMasked){
+            MotionEvent.ACTION_DOWN -> releasedAt.longValue=0L
+            MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> releasedAt.longValue=lastTouch
+        }
         return super.dispatchTouchEvent(event)
     }
     override fun onCreate(savedInstanceState:Bundle?){
@@ -45,7 +54,7 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window,false)
         setContent{
             MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xffdbeaff),onPrimary=Color(0xff11223d),surface=Color(0xff182036),onSurface=Color.White)){
-                CompositionLocalProvider(LocalContentColor provides Color.White){
+                CompositionLocalProvider(LocalDeskRelease provides releasedAt,LocalContentColor provides Color.White){
                     Desk(foreground)
                 }
             }
@@ -127,9 +136,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         val queue=remember(connection,active,localMode){Channel<Command>(8)}
+        var browsing by remember(connection,localMode,song.trackId,song.queueIndex,page.widget,page.mode){mutableIntStateOf(song.queueIndex)}
         var refreshQueue by remember{mutableIntStateOf(0)}
         val send:(String,Double?)->Unit={name,value->
-            if(localMode){
+            if(name=="browse"){
+                if(localMode)native.send(name,value)
+                else browsing=value?.toInt()?:song.queueIndex
+            }else if(localMode){
                 if(native.connected)native.send(name,value)
                 else if(page.overlay!="focus")openMusic()
             }else if(connected){
@@ -185,21 +198,22 @@ class MainActivity : ComponentActivity() {
             }
         }
         // The queue is optional and is fetched independently: the state loop
-        // and playback commands never wait for four thumbnails.
+        // and playback commands never wait for thumbnail prefetch.
         val wantQueue=!localMode && remoteConnected && active && song.version>=3 && song.queueIndex>=0 &&
             page.mode=="desk" && page.widget=="music" && page.overlay in listOf("","player")
         var queueNote by remember(connection){mutableStateOf("")}
-        LaunchedEffect(wantQueue,connection,remoteSong.trackId,remoteSong.queueIndex,remoteSong.queueLength,refreshQueue){
+        LaunchedEffect(wantQueue,connection,remoteSong.trackId,remoteSong.queueIndex,remoteSong.queueLength,refreshQueue,browsing){
             val conn=connection?:return@LaunchedEffect
             if(!wantQueue)return@LaunchedEffect
             val anchor=remoteSong.trackId
             val index=remoteSong.queueIndex
+            val pivot=browsing.takeIf{it in 0 until remoteSong.queueLength}?:index
             var tag=""
             var tries=0
             while(isActive){
                 try{
-                    val window=withContext(Dispatchers.IO){queueWindow(conn,tag)}
-                    if(connection!=conn||remoteSong.trackId!=anchor||remoteSong.queueIndex!=index)break
+                    val window=withContext(Dispatchers.IO){queueWindow(conn,tag,pivot)}
+                    if(!isActive||connection!=conn||remoteSong.trackId!=anchor||remoteSong.queueIndex!=index)break
                     if(window!=null){
                         val updated=remoteSong.withWindow(window)
                         if(updated!==remoteSong){
@@ -212,8 +226,8 @@ class MainActivity : ComponentActivity() {
                     if(e is CancellationException)throw e
                     queueNote="暂时无法获取播放队列，请检查播放器权限"
                 }
-                val missing=remoteSong.queue.isEmpty()||remoteSong.queue.any{it.index!=index && it.image==null}
-                delay(if(missing && tries++<3)2200L else 10000L)
+                val missing=remoteSong.queue.isEmpty()||remoteSong.queue.any{it.index!=index && kotlin.math.abs(it.index-pivot)<=8 && it.image==null}
+                delay(if(missing && tries++<5)700L else 10000L)
             }
         }
         LaunchedEffect(active,connection,localMode){
@@ -265,11 +279,32 @@ class MainActivity : ComponentActivity() {
         val reduced=remember(active){ !android.animation.ValueAnimator.areAnimatorsEnabled() }
         val canvasVisible=page.overlay in listOf("focus","player") || page.mode in listOf("desk","digital")
         val motion=active && !reduced && canvasVisible && page.overlay!="settings"
-        val light=if(song.playing)song.colors else defaultColors
+        // A local skip may report paused, buffering or briefly no session.
+        // Keep only the visual layer alive. Controls follow actual playback.
+        var grace by remember(localMode,active){mutableStateOf(false)}
+        var palette by remember(localMode,active){mutableStateOf(defaultColors)}
+        LaunchedEffect(active,localMode,song.playing){
+            if(active && localMode){
+                if(song.playing)grace=true else {
+                    if(grace)kotlinx.coroutines.delay(1800L)
+                    grace=false
+                    palette=defaultColors
+                }
+            }
+        }
+        LaunchedEffect(active,localMode,song.playing,song.colors,song.image!=null){
+            if(active && localMode && song.playing && song.image!=null)palette=song.colors
+        }
+        val lit=song.playing || (localMode && grace)
+        val light=when{
+            !lit -> defaultColors
+            localMode && (!song.playing || song.image==null) -> palette
+            else -> song.colors
+        }
         val density=LocalDensity.current
         WeatherLayer(kind=if(motion && page.overlay!="focus")weatherKind else "off",active=motion,compact=prefs.lightWeather){
-          DeskBackdrop(light,image=if(song.playing)null else wallpaper,
-            moving=motion && song.playing && prefs.movingLight){
+          DeskBackdrop(light,image=if(lit)null else wallpaper,
+            moving=motion && lit && prefs.movingLight){
             CompositionLocalProvider(LocalDensity provides Density(density.density,1f)){
                 Crossfade(page.overlay,modifier=Modifier.fillMaxSize(),animationSpec=tween(260),label="页面"){overlay->
                     when(overlay){

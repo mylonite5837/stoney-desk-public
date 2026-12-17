@@ -114,21 +114,22 @@ private fun inspectPlayer(player:MediaController, same:Boolean, song:Song, conne
     val ids=queue.map{it.queueId}
     val invalid=ids.count{it==missing}
     val duplicates=ids.size-ids.toSet().size
-    val index=if(active==missing)-1 else ids.indexOf(active)
-    val unique=index>=0 && ids.count{it==active}==1
+    val location=queue.locate(state,meta)
+    val index=location.index
+    val unique=index>=0
     fun supports(flag:Long)=((state?.actions?:0L) and flag)!=0L
     fun action(flag:Long)=if(state==null)"未知" else if(supports(flag))"支持" else "未声明"
     val jump=supports(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM)
     val adjacent=if(!unique)emptyList() else
         (maxOf(index-2,0)..minOf(index+2,queue.lastIndex)).filter{it!=index}
-    val prepared=if(!same) emptyList() else song.queue.filter{it.index!=song.queueIndex}
+    val prepared=if(!same) emptyList() else song.queue.filter{it.index in adjacent}
     val loaded=prepared.count{it.image!=null}
     val consistent=unique && song.queueIndex==index && song.queueLength==queue.size &&
         prepared.map{it.index}==adjacent && song.queue.all{item->
             queue.getOrNull(item.index)?.key()==item.trackId
         }
     val verdict=assessQueue(QueueEvidence(received?.size, raw.isFailure, state!=null, jump,
-        active!=missing,index,invalid,duplicates,same,prepared.size,loaded,consistent))
+        active!=missing || unique,index,invalid,duplicates,same,prepared.size,loaded,consistent))
     val mediaId=meta?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?.takeIf{it.isNotBlank()}
     val title=meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.takeIf{it.isNotEmpty()}
     val artist=meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim()?.takeIf{it.isNotEmpty()}
@@ -143,11 +144,12 @@ private fun inspectPlayer(player:MediaController, same:Boolean, song:Song, conne
             state==null -> "未知"
             active==missing -> "未提供"
             queue.isEmpty() -> "有，无法匹配"
-            index>=0 && !unique -> "重复匹配"
-            else -> index.matchLabel()
+            ids.count{it==active}>1 -> "重复匹配"
+            else -> ids.indexOf(active).matchLabel()
         }
     )
     if(queue.isNotEmpty()) {
+        queueRows += "桌面定位" to if(index<0)location.how else "${location.how} · 第 ${index+1} 项"
         queueRows += "无效 / 重复编号" to "$invalid / $duplicates"
         queueRows += "按歌曲标识匹配" to queue.matchCountLabel(mediaId!=null){it.mediaId==mediaId}
         queueRows += "按歌名与歌手匹配" to queue.matchCountLabel(title!=null && artist!=null){
@@ -169,10 +171,11 @@ private fun inspectPlayer(player:MediaController, same:Boolean, song:Song, conne
         "队列内附图 / 地址" to if(queue.isEmpty())"无可查条目" else
             "${queue.count{it.description.iconBitmap!=null}} / ${queue.count{it.description.iconUri!=null}}",
         "相邻曲目（前 / 后）" to if(!unique)"无法定位" else "${adjacent.count{it<index}} / ${adjacent.count{it>index}}",
+        "可浏览曲目 / 已加载图片" to "${song.queue.size} / ${song.queue.count{it.image!=null}}",
         "侧边唱片 / 已加载图片" to if(same)"${prepared.size} / $loaded" else "未同步"
     )
-    if(adjacent.isNotEmpty()) {
-        covers += "相邻封面来源" to adjacent.map{queue[it].description.artSource()}
+    if(queue.isNotEmpty()) {
+        covers += (if(adjacent.isEmpty())"队列封面来源" else "相邻封面来源") to adjacent.ifEmpty{queue.indices.toList()}.map{queue[it].description.artSource()}
             .groupingBy{it}.eachCount().entries.joinToString("、"){"${it.key} × ${it.value}"}
     }
     val fields=listOf(

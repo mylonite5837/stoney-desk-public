@@ -113,6 +113,17 @@ float3 field(float2 p) {
     c=mix(c, haze*1.16+sky*0.12,e*0.94);
     c+=(a*a+e*e)*float3(0.089,0.03,0.008);
     c*=1.04-0.34*dot(mid,mid);
+    return finishField(p,c,dot(mid,mid));
+}
+"""
+// Lift the moving field, not the text, album art or a paused wallpaper.
+// Fade the gain out at bright peaks to preserve contrast under white labels.
+private const val GLOW_FINISH="""
+float3 finishField(float2 p,float3 c,float edge) {
+    float y=dot(c,float3(.22,.70,.08));
+    float room=1.0-smoothstep(.08,.81,y);
+    float3 lift=room*(c*(.14+.16*edge)+(c-y)*.10);
+    c+=min(lift,max(1.0-c,float3(0.0))*.72);
     return clamp(c,0.0,1.0);
 }
 """
@@ -123,6 +134,9 @@ float3 samplePhoto(float2 p) {
     float ratio=max(screenSize.x/wallpaperSize.x,screenSize.y/wallpaperSize.y);
     float2 src=(p+originPx-screenSize*0.5)/ratio+wallpaperSize*0.5;
     return float3(wallpaper.eval(src).rgb)*0.72;
+}
+float3 finishField(float2 p,float3 c,float edge) {
+    return mix(samplePhoto(p),c,0.09);
 }
 """
 private const val WALL = """
@@ -179,7 +193,7 @@ half4 main(float2 uv) {
 // for very large tablets and keep all temporaries local to this bake.
 private fun glyphProfile(layout:TextLayoutResult,weight:FontWeight):Bitmap {
     val sz=layout.size
-    val scale=minOf(1f,216f/sz.height,528f/sz.width)
+    val scale=minOf(1f,320f/sz.height,800f/sz.width)
     val w=(sz.width*scale).roundToInt().coerceAtLeast(1)
     val h=(sz.height*scale).roundToInt().coerceAtLeast(1)
     val bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
@@ -208,7 +222,7 @@ private fun glyphProfile(layout:TextLayoutResult,weight:FontWeight):Bitmap {
                 1.414214f+min(depth[i+w-1],depth[i+w+1]))
         }
     }
-    val radius=max(1f,h*(.028f+(weight.weight-300).coerceIn(0,500)*.00012f))
+    val radius=max(1f,h*(.026f+(weight.weight-300).coerceIn(0,500)*.000094f))
     val r=max(1,(radius*.255f).roundToInt())
     for(y in 0 until h) for(x in 0 until w){
         val i=y*w+x
@@ -227,9 +241,8 @@ private fun glyphProfile(layout:TextLayoutResult,weight:FontWeight):Bitmap {
 
 @RequiresApi(33)
 private class Lens(src:String,image:ImageBitmap?) {
-    private val program=if(image==null)LIGHT else LIGHT
-        .replace("float3 field(float2 p)",PHOTO+"float3 field(float2 p)")
-        .replace("return clamp(c,0.0,1.0);","return mix(samplePhoto(p),c,0.09);")
+    private val program=LIGHT.replace("float3 field(float2 p)",
+        (if(image==null)GLOW_FINISH else PHOTO)+"float3 field(float2 p)")
     val shader=RuntimeShader(program+src).apply {
         if(image!=null){
             setInputShader("wallpaper",BitmapShader(image.asAndroidBitmap(),TileMode.CLAMP,TileMode.CLAMP).apply {
@@ -353,9 +366,16 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.softNumeral(line:Te
         Color(0xf6ffffff),Color(0x9fcddcf5),Color(0xebffffff),Color(0x9cd4e2ff))))
 }
 
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.numeralShade(line:TextLayoutResult){
+    val h=line.size.height.toFloat()
+    drawText(line,color=Color(0x10091230),shadow=Shadow(Color(0x40071836),
+        Offset(h*.006f,h*.017f),(h*.035f).coerceIn(1f,24f)))
+}
+
 @Composable
 fun GlassText(text:String,size:TextUnit,weight:FontWeight,modifier:Modifier=Modifier) {
     val window=rememberGlassWindow(letters=true)
+    val night=LocalGlassScene.current?.night==true
     var layout by remember(text,size,weight){mutableStateOf<TextLayoutResult?>(null)}
     val profile=remember(layout,weight,window){
         if(window!=null)layout?.takeIf{it.size.width>0&&it.size.height>0}
@@ -364,12 +384,13 @@ fun GlassText(text:String,size:TextUnit,weight:FontWeight,modifier:Modifier=Modi
     var pos by remember { mutableStateOf(Offset.Zero) }
     val shaped=layout
     val optics=Modifier.onGloballyPositioned { pos=it.positionInRoot() }
+        .drawBehind{if(shaped!=null && !night)numeralShade(shaped)}
         .graphicsLayer{compositingStrategy=CompositingStrategy.Offscreen}.drawWithContent {
             if(shaped==null || this.size.minDimension<=0f)drawContent()
             else if(Build.VERSION.SDK_INT<33 || window==null || profile==null ||
-                !window.draw(this,pos,map=profile,line=shaped))softNumeral(shaped)
+                !window.draw(this,pos,map=profile,line=shaped)){if(night)drawText(shaped,color=Color(0xffa12522)) else softNumeral(shaped)}
         }
-    Text(text,modifier.weatherText(text,size,weight).then(optics),color=Color.White.copy(.44f),fontSize=size,
+    Text(text,modifier.weatherText(text,size,weight).then(optics),color=if(night)Color(0xffa12522) else Color.White.copy(.44f),fontSize=size,
         fontWeight=weight,fontFamily=FontFamily.SansSerif,lineHeight=size,textAlign=TextAlign.Center,
         maxLines=1,softWrap=false,onTextLayout={layout=it},
         style=TextStyle(platformStyle=PlatformTextStyle(includeFontPadding=false),fontFeatureSettings="tnum"))
@@ -416,6 +437,7 @@ private fun TimerCell(glyph:TimerGlyph) {
     var pos by remember{mutableStateOf(Offset.Zero)}
     Spacer(Modifier.requiredSize(with(density){line.size.width.toDp()},with(density){line.size.height.toDp()})
         .onGloballyPositioned{pos=it.positionInRoot()}
+        .drawBehind{numeralShade(line)}
         .graphicsLayer{compositingStrategy=CompositingStrategy.Offscreen}.drawBehind {
             if(Build.VERSION.SDK_INT<33 || map==null || window==null ||
                 !window.draw(this,pos,map=map,line=line))softNumeral(line)
