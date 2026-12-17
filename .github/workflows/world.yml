@@ -39,9 +39,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release download v0.5.0 -p StoneyDesk-0.5.0.apk
-          echo "10441f7054e3397201cc8115754bb312bdad150732092beaf3fab5f9539d330b  StoneyDesk-0.5.0.apk" | sha256sum -c -
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose StoneyDesk-0.5.0.apk
+          gh release download v0.5.5 -p StoneyDesk-0.5.5.apk
+          echo "81e066a96fe42b8b64311ce82e67ba12718048f050e84c068be8efd202e9076e  StoneyDesk-0.5.5.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose StoneyDesk-0.5.5.apk
       - name: Prepare the test player and local-network service
         run: |
           python3 -m venv .lan-ci
@@ -103,7 +103,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             adb install android/build/outputs/apk/debug/*.apk
           else
-            adb install StoneyDesk-0.5.0.apk
+            adb install StoneyDesk-0.5.5.apk
           fi
           # Only approximate, foreground positioning is allowed. Never grant
           # access to a simulated location or notification listener in this run.
@@ -191,6 +191,11 @@ jobs:
               # Two full leftward swipes in blank space go desk -> digital -> world.
               # Wait for the bitmaps to load before comparing the city labels.
               shot("00-home")
+              # Capture the unmodified app in each clock mode before opening settings.
+              for face in ("digital","world","gallery","night","desk"):
+                  adb("shell","input","swipe",670,115,110,115,580)
+                  time.sleep(5)
+                  shot("clock-"+face)
               choices=settings("00-backgrounds")
               for name,label in (("ridges","叠峦"), ("sun","晨曦"), ("tide","潮汐")):
                   tap(choices,"外观")
