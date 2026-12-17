@@ -1,0 +1,47 @@
+name: Android release build
+on:
+  workflow_dispatch:
+  push:
+    paths: ['android/**', '.github/workflows/android.yml']
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare verified day and night maps
+        run: bash earth-assets.sh
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test and build unsigned release
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle testDebugUnitTest assembleRelease --console=plain
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          apk=../StoneyDesk-unsigned.apk
+          cp build/outputs/apk/release/*-unsigned.apk "$apk"
+          "$sdk/zipalign" -c 4 "$apk"
+          "$sdk/aapt" dump badging "$apk" | grep "^package: name='desk.stoney.publicapp'"
+          # Keep release keys out of all jobs. Sign only in the private
+          # release workspace, using this build's matching Android tool.
+          cp "$sdk/lib/apksigner.jar" ../apksigner.jar
+          sha256sum "$apk" ../apksigner.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StoneyDesk-Android-unsigned
+          path: |
+            StoneyDesk-unsigned.apk
+            apksigner.jar
+          retention-days: 5
+          if-no-files-found: error

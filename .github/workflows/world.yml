@@ -1,0 +1,214 @@
+name: Stoney Desk · Public tablet, cities and weather
+on:
+  workflow_dispatch:
+    inputs:
+      save_evidence:
+        description: Save screenshots and emulator logs
+        type: boolean
+        default: true
+  push:
+    paths: ['.github/workflows/world.yml']
+permissions:
+  contents: read
+jobs:
+  tablet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Exercise the public edition on a fresh 3:2 tablet
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          export ANDROID_SERIAL=emulator-5554
+          mkdir -p "$ANDROID_AVD_HOME" evidence
+          app=desk.stoney.publicapp
+          image='system-images;android-35;default;x86_64'
+          if [[ ! -s android/src/main/assets/earth-blue-marble.jpg || ! -s android/src/main/assets/earth-night.jpg ]]; then
+            if [[ -f earth-assets.sh ]]; then
+              bash earth-assets.sh
+            elif [[ -f tools/earth-assets.sh ]]; then
+              bash tools/earth-assets.sh android/src/main/assets
+            fi
+          fi
+          for name in earth-blue-marble.jpg earth-night.jpg; do
+            test -s "android/src/main/assets/$name"
+          done
+          # Overlap the Gradle build and the emulator package download.
+          (cd android && gradle assembleDebug --console=plain --no-daemon) &
+          build_pid=$!
+          sudo chown "$(id -u)" /dev/kvm
+          sdkmanager --install "emulator" "platform-tools" "$image" > evidence/sdk.log
+          printf 'no\n' | avdmanager create avd --force --name desk --package "$image"
+          config="$ANDROID_AVD_HOME/desk.avd/config.ini"
+          sed -i -E '/^(hw.lcd.(width|height|density)|showDeviceFrame|skin.dynamic|skin.name|skin.path) *=/d' "$config"
+          printf '%s\n' hw.lcd.width=1000 hw.lcd.height=1500 hw.lcd.density=200 skin.dynamic=yes showDeviceFrame=no >> "$config"
+          wait "$build_pid"
+          adb start-server
+          emulator -avd desk -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim \
+            -accel on -gpu swiftshader -memory 2560 -cores 2 -camera-back none -camera-front none \
+            >evidence/emulator.log 2>&1 &
+          emulator_pid=$!
+          finish() {
+            local rc=$?
+            set +e
+            timeout 10 adb logcat -d -b crash -b main -b system -b events -v threadtime > evidence/logcat.txt
+            if ((rc != 0)); then
+              timeout 8 adb exec-out screencap -p > evidence/failure.png
+              tail -30 evidence/emulator.log
+              tail -80 evidence/logcat.txt
+            fi
+            timeout 5 adb emu kill
+            kill "$emulator_pid" 2>/dev/null
+            exit "$rc"
+          }
+          trap finish EXIT
+          timeout 120 adb wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell settings put system screen_off_timeout 600000
+          adb shell wm size 1000x1500
+          adb shell wm density 200
+          adb shell wm user-rotation lock 1
+          adb shell cmd statusbar collapse || true
+          adb shell settings put secure immersive_mode_confirmations confirmed
+          adb shell settings put global immersive_mode_confirmations confirmed
+          # sys.boot_completed precedes the launcher's first layout and several
+          # system package optimizations on a newly created software-rendered AVD.
+          sleep 15
+          adb install android/build/outputs/apk/debug/*.apk
+          # Only approximate, foreground positioning is allowed. Never grant
+          # access to a simulated location or notification listener in this run.
+          check_permissions() {
+            adb shell dumpsys package "$app" > evidence/permissions.txt
+            grep -Fq 'android.permission.ACCESS_COARSE_LOCATION' evidence/permissions.txt
+            if grep -Eq 'android.permission.ACCESS_(FINE|BACKGROUND)_LOCATION|android.permission.ACCESS_COARSE_LOCATION: granted=true' evidence/permissions.txt; then
+              echo "::error::Unexpected location permission"
+              exit 1
+            fi
+          }
+          check_permissions
+          adb shell cmd package compile -m speed -f "$app" | tee evidence/compile.txt
+          grep -q Success evidence/compile.txt
+          sleep 5
+          adb logcat -c
+          adb shell am start -W -n "$app/desk.stoney.MainActivity" | tee evidence/launch.txt
+          grep -q 'Status: ok' evidence/launch.txt
+          sleep 6
+          adb shell dumpsys window > "$RUNNER_TEMP/windows.txt"
+          if grep -Eiq 'mCurrentFocus=.*ImmersiveModeConfirmation' "$RUNNER_TEMP/windows.txt"; then
+            adb shell input tap 1048 244
+            sleep 1
+          fi
+          python3 -u - <<'PY' | tee evidence/world.txt
+          from pathlib import Path
+          import re, subprocess, time, xml.etree.ElementTree as ET
+
+          out = Path("evidence")
+          def adb(*args, timeout=20):
+              return subprocess.check_output(["adb", *map(str,args)], timeout=timeout)
+
+          def shot(name):
+              (out / (name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+
+          def read_tree(name):
+              path = "/sdcard/desk-world.xml"
+              adb("shell","rm","-f",path)
+              adb("shell","uiautomator","dump",path)
+              xml = adb("exec-out","cat",path)
+              (out / (name+".xml")).write_bytes(xml)
+              items={}
+              for node in ET.fromstring(xml).iter("node"):
+                  if node.get("package")!="desk.stoney.publicapp":
+                      continue
+                  left,top,right,bottom=map(int,re.findall(r"-?\d+",node.get("bounds")))
+                  if left>=right or top>=bottom:
+                      continue
+                  for key in ("text","content-desc"):
+                      label=node.get(key,"").strip()
+                      if label:
+                          items[label]=((left+right)//2,(top+bottom)//2)
+              return items
+
+          def screen(name, *labels, attempts=5, settle=1):
+              time.sleep(settle)
+              items={}
+              for _ in range(attempts):
+                  try:
+                      items=read_tree(name)
+                      if items and all(label in items for label in labels):
+                          shot(name)
+                          print(name,items)
+                          return items
+                  except (subprocess.SubprocessError, ET.ParseError) as exc:
+                      print(name,exc)
+                  time.sleep(1)
+              raise AssertionError((name,labels,items))
+
+          def tap(items,label):
+              adb("shell","input","tap",*items[label])
+
+          def settings(name):
+              adb("shell","input","swipe",95,110,95,110,1150)
+              return screen(name,"通用","媒体连接","关闭设置")
+
+          def media(name):
+              items=screen(name,"同一网络")
+              assert any("本地" in x for x in items), items
+              assert not any("远程" in x or "Mac" in x or "Tailscale" in x for x in items), items
+              return items
+
+          # Two full leftward swipes in blank space go desk -> digital -> world.
+          # Wait for the bitmaps to load before comparing the city labels.
+          shot("00-home")
+          for _ in range(2):
+              adb("shell","input","swipe",670,115,110,115,580)
+              time.sleep(2)
+          initial=screen("01-world","武汉","佛罗伦萨",settle=4)
+          assert initial["武汉"][0] < initial["佛罗伦萨"][0]
+          panel=settings("02-settings")
+          tap(panel,"通用")
+          general=screen("03-general","左侧城市","右侧城市","显示天气","使用定位","选择城市")
+          tap(general,"左侧城市")
+          cities=screen("04-choose","北京")
+          tap(cities,"北京")
+          changed=screen("05-changed","北京","左侧城市","选择城市")
+          tap(changed,"选择城市")
+          weather=screen("06-weather","天气城市","上海")
+          tap(weather,"上海")
+          manual=screen("07-manual","天气城市 · 上海","媒体连接")
+          tap(manual,"媒体连接")
+          local=media("08-media")
+          tap(local,"同一网络")
+          lan=media("09-lan")
+          tap(lan,"关闭设置")
+          world=screen("10-beijing","北京","佛罗伦萨",settle=5)
+          assert world["北京"][0] < world["佛罗伦萨"][0],world
+          # Recreating the app must preserve both the two-city view and the
+          # user's chosen city, but must not establish a LAN session.
+          adb("shell","am","force-stop","desk.stoney.publicapp")
+          adb("shell","am","start","-W","-n","desk.stoney.publicapp/desk.stoney.MainActivity")
+          screen("11-restored","北京","佛罗伦萨",settle=6)
+          PY
+          check_permissions
+          adb logcat -d -b crash > evidence/crash.txt
+          adb logcat -d -b events -v raw am_anr:I '*:S' > evidence/anr.txt
+          if grep -Eq 'desk[.]stoney[.]publicapp' evidence/{anr,crash}.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.event_name == 'push' || inputs.save_evidence)
+        with:
+          name: public-world-smoke
+          path: evidence/
+          retention-days: 5
+          if-no-files-found: ignore
