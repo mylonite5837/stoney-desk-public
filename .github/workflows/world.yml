@@ -36,6 +36,10 @@ jobs:
           gh release download v0.5.0 -p StoneyDesk-0.5.0.apk
           echo "10441f7054e3397201cc8115754bb312bdad150732092beaf3fab5f9539d330b  StoneyDesk-0.5.0.apk" | sha256sum -c -
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose StoneyDesk-0.5.0.apk
+      - name: Prepare the test player and local-network service
+        run: |
+          python3 -m venv .lan-ci
+          .lan-ci/bin/python -m pip install -r desktop-lan/requirements.txt
       - name: Exercise the public edition on a fresh 3:2 tablet
         shell: bash
         run: |
@@ -118,7 +122,7 @@ jobs:
             adb shell input tap 1048 244
             sleep 1
           fi
-          python3 -u - <<'PY' | tee evidence/world.txt
+          .lan-ci/bin/python -u - <<'PY' | tee evidence/world.txt
           from pathlib import Path
           import re, subprocess, time, xml.etree.ElementTree as ET
 
@@ -221,6 +225,46 @@ jobs:
           adb("shell","am","force-stop","desk.stoney.publicapp")
           adb("shell","am","start","-W","-n","desk.stoney.publicapp/desk.stoney.MainActivity")
           screen("11-restored","北京","佛罗伦萨",settle=6)
+          # Real tablet binary and Python server. The player is a loopback MCP fixture.
+          import sys
+          sys.path.insert(0,"desktop-lan")
+          from test_desk_lan import Integration, CODE
+          from desk_lan import Server,Player
+          import ipaddress
+          pair=Integration("test_control_and_queue")
+          pair.setUp()
+          try:
+              # 10.0.2.2 in this AVD points to loopback on its disposable runner.
+              service=pair.start(Server(ipaddress.IPv4Interface("127.0.0.1/32"),8766,
+                  pair.lan.player,CODE))
+              panel=settings("12-network")
+              tap(panel,"媒体连接")
+              local=media("13-source")
+              tap(local,"同一网络")
+              lan=screen("14-pair","连接","20 位配对码，可粘贴")
+              adb("shell","settings","put","secure","show_ime_with_hard_keyboard","0")
+              def enter(label,value):
+                  tap(lan,label)
+                  time.sleep(.5)
+                  adb("shell","input","text",value)
+                  time.sleep(.4)
+              enter("电脑地址，如 192.168.1.23:8766","10.0.2.2")
+              enter("20 位配对码，可粘贴",CODE.lower())
+              tap(lan,"连接")
+              playing=screen("15-song","隐私曲目 3","暂停","下一首",settle=3)
+              tap(playing,"暂停")
+              paused=screen("16-paused","隐私曲目 3","播放")
+              assert not pair.fixture.playing
+              tap(paused,"下一首")
+              advanced=screen("17-next","隐私曲目 4","播放")
+              assert pair.fixture.index==4
+              tap(advanced,"播放")
+              screen("18-resumed","隐私曲目 4","暂停")
+              assert pair.fixture.playing
+              assert any(op=="manage_queue" for op,args in pair.fixture.ops)
+              print("PASS: signed Android client, encrypted transport, queue, play/pause/next, loopback MCP")
+          finally:
+              pair.doCleanups()
           PY
           check_permissions
           adb logcat -d -b crash > evidence/crash.txt
