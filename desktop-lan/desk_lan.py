@@ -329,6 +329,10 @@ def port(value):
 
 
 def main():
+    # Redirected Windows consoles may use a legacy code page without Chinese.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
     parser=argparse.ArgumentParser(description="Stoney Desk 同一网络连接")
     parser.add_argument("--address", help="指定本机的局域网 IPv4 地址")
     parser.add_argument("--port",type=port,default=PORT,help="局域网服务端口")
