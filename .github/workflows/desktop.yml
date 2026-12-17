@@ -28,7 +28,7 @@ jobs:
         working-directory: desktop-lan
         run: |
           set -euo pipefail
-          python -m pip install -r requirements.txt "pyinstaller>=6.13,<7"
+          python -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.13,<7"
           python -m unittest -v
           python -m PyInstaller --clean --onefile --console --name StoneyDesk-LAN desk_lan.py
           ./dist/StoneyDesk-LAN --help
