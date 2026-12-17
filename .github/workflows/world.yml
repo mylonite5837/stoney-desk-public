@@ -172,6 +172,18 @@ jobs:
           # Two full leftward swipes in blank space go desk -> digital -> world.
           # Wait for the bitmaps to load before comparing the city labels.
           shot("00-home")
+          choices=settings("00-backgrounds")
+          for name,label in (("ridges","叠峦"), ("sun","晨曦"), ("tide","潮汐")):
+              choices=screen("art-"+name,label,"关闭设置")
+              x,y=choices[label]
+              adb("shell","input","tap",x,y-55)
+              time.sleep(1.5)
+              tap(choices,"关闭设置")
+              time.sleep(2)
+              shot("home-"+name)
+              choices=settings("settings-"+name)
+          tap(choices,"关闭设置")
+          time.sleep(2)
           for _ in range(2):
               adb("shell","input","swipe",670,115,110,115,580)
               time.sleep(2)

@@ -158,11 +158,17 @@ half4 main(float2 uv) {
     float direct=dot(n,float2(-.47,-.883));
     float light=direct*direct;
     float opposing=light*light;
-    c*=1.0-.21*b-inner*(.22+.18*b)-.055*t;
-    float silver=.12*(1.0-b)+.08*t+.12*opposing*inner+
-        rim*(.29+.32*opposing+.08*direct);
+    // Broad skylight reflection across the body keeps the clock legible
+    // from a distance. Its strength follows the refracted scene and tilt.
+    float y=p.y/bounds.y;
+    float sky=curve((y-.27+.065*n.x)/.37)+.68*curve((y-.88-.07*n.x)/.24);
+    float face=1.0-smoothstep(.49,.92,t);
+    float lift=(.22+.21*sky+.065*direct)*face;
+    c*=1.0-.09*b-inner*(.21+.14*b)-.03*t;
+    float silver=(.145+lift)*(1.0-.37*b)+.05*t+.105*opposing*inner+
+        rim*(.28+.29*opposing+.075*direct);
     c=mix(c,float3(.964,.982,1.0),clamp(silver,0.0,.87));
-    float a=.70+.29*t;
+    float a=.88+.115*t;
     return half4(c*a,a);
 }
 """
